@@ -1,0 +1,206 @@
+/**
+ * invokeAgent: one AgentSpec + one input → one short, fresh, locked-down Pi session → one typed result.
+ * (BLUEPRINT §5.2, AD-3, AD-4)
+ */
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  type AgentSessionEvent,
+} from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
+import { classifyProviderError, type ProviderErrorKind } from "./errors.ts";
+import { createGuardExtension, type GuardEvent } from "./guard.ts";
+import { DEFAULT_PROTECTED_WRITE_PATHS } from "./policy.ts";
+import { redact } from "./redact.ts";
+import type { FactoryPiRuntime } from "./runtime.ts";
+import { createSubmitTool, SUBMIT_TOOL_NAME } from "./submit.ts";
+
+/** Pi built-in tools an agent may be granted. Shell tools are deliberately absent until sandbox_exec (P6). */
+export type BuiltinTool = "read" | "edit" | "write" | "grep" | "find" | "ls";
+
+export interface AgentSpec<S extends TSchema> {
+  role: string;
+  systemPrompt: string;
+  tools: readonly BuiltinTool[];
+  outputSchema: S;
+  /** Tells the model what to put in submit_result. */
+  submitDescription: string;
+  /** Extra semantic checks beyond the schema; return problems to reject the submission. */
+  validate?: (value: Static<S>) => string[];
+  maxToolCalls?: number;
+}
+
+export interface InvokeInput {
+  /** The task message (context pack already rendered in). */
+  prompt: string;
+  /** Repository workspace the agent operates on. */
+  workspaceDir: string;
+  /** Persist the Pi session JSONL here (audit). In-memory when omitted. */
+  sessionDir?: string;
+  /** Workspace-relative protected paths this invocation may nevertheless write. */
+  writeExceptions?: readonly string[];
+  signal?: AbortSignal;
+}
+
+export type AgentEvent =
+  | { type: "tool_start"; role: string; toolName: string; args: unknown }
+  | { type: "tool_end"; role: string; toolName: string; isError: boolean }
+  | { type: "assistant_text"; role: string; text: string }
+  | { type: "guard"; role: string; event: GuardEvent }
+  | { type: "reask"; role: string; attempt: number };
+
+export interface AgentUsage {
+  inputTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  durationMs: number;
+  invalidSubmissions: number;
+  reasks: number;
+}
+
+export type AgentOutcome<T> =
+  | { ok: true; value: T; usage: AgentUsage; sessionFile?: string }
+  | { ok: false; reason: "no_result" | "aborted"; error?: string; usage: AgentUsage; sessionFile?: string }
+  | { ok: false; reason: "error"; error: string; errorKind: ProviderErrorKind; usage: AgentUsage; sessionFile?: string };
+
+export interface InvokeOptions {
+  submitReasks?: number;
+  onEvent?: (e: AgentEvent) => void;
+}
+
+const REASK = `You have not called ${SUBMIT_TOOL_NAME} yet. Call ${SUBMIT_TOOL_NAME} now with your result. Do not reply with plain text.`;
+
+export async function invokeAgent<S extends TSchema>(
+  rt: FactoryPiRuntime,
+  spec: AgentSpec<S>,
+  input: InvokeInput,
+  opts: InvokeOptions = {},
+): Promise<AgentOutcome<Static<S>>> {
+  const started = Date.now();
+  const emit = opts.onEvent ?? (() => {});
+  const { tool: submitTool, capture } = createSubmitTool(spec.outputSchema, {
+    description: spec.submitDescription,
+    constrainedSampling: rt.config.llm.constrainedSampling,
+    ...(spec.validate ? { validate: spec.validate } : {}),
+  });
+
+  const allowedTools = [...spec.tools, SUBMIT_TOOL_NAME];
+  const guard = createGuardExtension({
+    policy: {
+      workspaceDir: input.workspaceDir,
+      allowedTools,
+      protectedWritePaths: DEFAULT_PROTECTED_WRITE_PATHS,
+      writeExceptions: input.writeExceptions ?? [],
+    },
+    knownSecrets: rt.knownSecrets,
+    maxToolCalls: spec.maxToolCalls ?? 40,
+    onEvent: (event) => emit({ type: "guard", role: spec.role, event }),
+  });
+
+  // The repo is untrusted: no project trust, no discovered extensions/skills/prompts/themes/context files,
+  // and an explicit system prompt (+ empty append list) so no SYSTEM.md / APPEND_SYSTEM.md is picked up.
+  const settingsManager = SettingsManager.inMemory(
+    {
+      compaction: { enabled: true },
+      retry: { enabled: rt.config.llm.retry.maxRetries > 0, ...rt.config.llm.retry },
+    },
+    { projectTrusted: false },
+  );
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: input.workspaceDir,
+    agentDir: rt.paths.agentDir,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPrompt: spec.systemPrompt,
+    appendSystemPrompt: [],
+    extensionFactories: [guard],
+  });
+  await resourceLoader.reload();
+
+  const sessionManager = input.sessionDir
+    ? SessionManager.create(input.workspaceDir, input.sessionDir)
+    : SessionManager.inMemory(input.workspaceDir);
+
+  const { session } = await createAgentSession({
+    cwd: input.workspaceDir,
+    agentDir: rt.paths.agentDir,
+    modelRuntime: rt.modelRuntime,
+    model: rt.modelFor(spec.role),
+    thinkingLevel: rt.config.llm.reasoning ? "medium" : "off",
+    tools: allowedTools,
+    customTools: [submitTool],
+    resourceLoader,
+    sessionManager,
+    settingsManager,
+  });
+
+  let invalidSubmissions = 0;
+  const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
+    if (e.type === "tool_execution_start") emit({ type: "tool_start", role: spec.role, toolName: e.toolName, args: e.args });
+    else if (e.type === "tool_execution_end") {
+      // Pi validates arguments against the schema before execute(); both kinds of rejection surface here.
+      if (e.toolName === SUBMIT_TOOL_NAME && e.isError) invalidSubmissions++;
+      emit({ type: "tool_end", role: spec.role, toolName: e.toolName, isError: e.isError });
+    }
+    else if (e.type === "message_end" && e.message.role === "assistant") {
+      const text = e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+      if (text.trim()) emit({ type: "assistant_text", role: spec.role, text: redact(text, rt.knownSecrets) });
+    }
+  });
+  const onAbort = () => void session.abort();
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+
+  let reasks = 0;
+  const usage = (): AgentUsage => {
+    const s = session.getSessionStats();
+    return {
+      inputTokens: s.tokens.input,
+      outputTokens: s.tokens.output,
+      toolCalls: s.toolCalls,
+      durationMs: Date.now() - started,
+      invalidSubmissions,
+      reasks,
+    };
+  };
+  const sessionFile = () => session.getSessionStats().sessionFile;
+
+  // Pi records provider failures (HTTP 4xx/5xx, network) as an assistant message with stopReason "error"
+  // instead of throwing. Those are infrastructure failures, not model behaviour: never re-ask on them.
+  const providerError = (): string | undefined => {
+    const last = session.messages.at(-1);
+    if (last?.role !== "assistant" || last.stopReason !== "error") return undefined;
+    return redact(last.errorMessage ?? "provider request failed (no error message)", rt.knownSecrets);
+  };
+
+  try {
+    await session.prompt(input.prompt);
+    const maxReasks = opts.submitReasks ?? 2;
+    let error = providerError();
+    while (capture.value === undefined && !error && reasks < maxReasks && !input.signal?.aborted) {
+      reasks++;
+      emit({ type: "reask", role: spec.role, attempt: reasks });
+      await session.prompt(REASK);
+      error = providerError();
+    }
+    if (input.signal?.aborted) return { ok: false, reason: "aborted", usage: usage(), sessionFile: sessionFile() };
+    if (capture.value === undefined && error) {
+      return { ok: false, reason: "error", error, errorKind: classifyProviderError(error), usage: usage(), sessionFile: sessionFile() };
+    }
+    if (capture.value === undefined) return { ok: false, reason: "no_result", usage: usage(), sessionFile: sessionFile() };
+    return { ok: true, value: capture.value, usage: usage(), sessionFile: sessionFile() };
+  } catch (err) {
+    const message = redact(err instanceof Error ? err.message : String(err), rt.knownSecrets);
+    if (input.signal?.aborted) return { ok: false, reason: "aborted", error: message, usage: usage(), sessionFile: sessionFile() };
+    return { ok: false, reason: "error", error: message, errorKind: classifyProviderError(message), usage: usage(), sessionFile: sessionFile() };
+  } finally {
+    input.signal?.removeEventListener("abort", onAbort);
+    unsubscribe();
+    session.dispose();
+  }
+}

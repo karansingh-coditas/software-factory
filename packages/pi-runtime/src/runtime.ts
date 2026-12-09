@@ -1,0 +1,39 @@
+/**
+ * Factory-owned Pi model runtime. Built once per process (or per run worker) from FactoryConfig.
+ *
+ * The API key is supplied with setRuntimeApiKey() — it lives in memory only, never in process.env
+ * (which tools inherit) and never on disk.
+ */
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { type FactoryConfig, writePiAgentDir, type PiAgentDirPaths } from "@factory/config";
+
+export interface FactoryPiRuntime {
+  config: FactoryConfig;
+  paths: PiAgentDirPaths;
+  modelRuntime: ModelRuntime;
+  /** Model for an agent role, honouring LLM_MODEL_ID_<ROLE> overrides. */
+  modelFor(role: string): NonNullable<ReturnType<ModelRuntime["getModel"]>>;
+  /** Values that must never appear in tool output, logs, or events. */
+  knownSecrets: readonly string[];
+}
+
+export async function createFactoryPiRuntime(config: FactoryConfig): Promise<FactoryPiRuntime> {
+  const paths = writePiAgentDir(config.homeDir, config.llm);
+  const modelRuntime = await ModelRuntime.create({
+    authPath: paths.authPath,
+    modelsPath: paths.modelsPath,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  await modelRuntime.setRuntimeApiKey(config.llm.provider, config.llm.apiKey);
+
+  const modelFor = (role: string) => {
+    const id = config.llm.roleModelIds[role.toLowerCase()] ?? config.llm.modelId;
+    const model = modelRuntime.getModel(config.llm.provider, id);
+    if (!model) throw new Error(`Model "${config.llm.provider}/${id}" not found in generated models.json (${paths.modelsPath})`);
+    return model;
+  };
+  modelFor("default"); // fail fast on a broken config
+
+  return { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey] };
+}

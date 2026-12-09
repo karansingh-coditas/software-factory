@@ -1,0 +1,161 @@
+import { readFileSync, existsSync } from "node:fs";
+import { parse } from "dotenv";
+
+/** Supported Pi API compatibility modes for a custom provider. */
+export const SUPPORTED_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
+export type LlmApi = (typeof SUPPORTED_APIS)[number];
+
+export type ConstrainedSamplingMode = "prefer" | "require" | "off";
+
+export interface LlmConfig {
+  provider: string;
+  api: LlmApi;
+  baseUrl: string;
+  /** Secret. Never written to disk; handed to Pi in memory only. */
+  apiKey: string;
+  modelId: string;
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+  temperature: number | undefined;
+  constrainedSampling: ConstrainedSamplingMode;
+  /** Per-role model id overrides, from LLM_MODEL_ID_<ROLE>. Keys are lower-case role names. */
+  roleModelIds: Record<string, string>;
+  /** Raw provider compat flags from LLM_COMPAT_<FLAG>=value (camelCased flag names). */
+  compat: Record<string, string | boolean | number>;
+  /** Pi agent-level retry for transient failures (exponential backoff). */
+  retry: { maxRetries: number; baseDelayMs: number };
+}
+
+export interface FactoryConfig {
+  llm: LlmConfig;
+  /** Non-fatal configuration concerns, shown to the user. */
+  warnings: string[];
+  /** Root directory for factory state (generated Pi agent dir, runs, caches). */
+  homeDir: string;
+}
+
+export class ConfigError extends Error {
+  constructor(public readonly problems: string[]) {
+    super(`Invalid factory configuration:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+    this.name = "ConfigError";
+  }
+}
+
+/**
+ * Read the factory .env WITHOUT mutating process.env.
+ *
+ * Keeping secrets out of process.env matters: anything an agent tool spawns inherits process.env.
+ * Values already present in process.env take precedence (so CI / containers can inject them).
+ */
+export function readEnvFile(path: string, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const fromFile = existsSync(path) ? parse(readFileSync(path)) : {};
+  const merged: Record<string, string> = { ...fromFile };
+  for (const [k, v] of Object.entries(base)) {
+    if (v !== undefined && (k.startsWith("LLM_") || k.startsWith("FACTORY_"))) merged[k] = v;
+  }
+  return merged;
+}
+
+/**
+ * Compat defaults for OpenAI-compatible endpoints that diverge from OpenAI's API.
+ * Each entry exists because a real endpoint rejected Pi's default request shape.
+ */
+export const COMPAT_PRESETS: { name: string; api: LlmApi; match: RegExp; compat: Record<string, string | boolean | number> }[] = [
+  // Google's OpenAI-compatible Gemini endpoint 400s on the `store` field: 'Unknown name "store"'.
+  { name: "gemini-openai", api: "openai-completions", match: /generativelanguage\.googleapis\.com/, compat: { supportsStore: false } },
+];
+
+const camel = (s: string) => s.toLowerCase().replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+
+function parseScalar(v: string): string | boolean | number {
+  if (v === "true") return true;
+  if (v === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+  return v;
+}
+
+export function loadConfig(env: Record<string, string>, cwd = process.cwd()): FactoryConfig {
+  const problems: string[] = [];
+  const req = (k: string) => {
+    const v = env[k]?.trim();
+    if (!v) problems.push(`${k} is required`);
+    return v ?? "";
+  };
+  const int = (k: string, def: number, min = 1) => {
+    const raw = env[k]?.trim();
+    if (!raw) return def;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min) {
+      problems.push(`${k} must be an integer >= ${min} (got "${raw}")`);
+      return def;
+    }
+    return n;
+  };
+
+  const provider = env.LLM_PROVIDER?.trim() || "software-factory";
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(provider)) problems.push(`LLM_PROVIDER must be lower-case kebab-case (got "${provider}")`);
+
+  const api = (env.LLM_API?.trim() || "openai-completions") as LlmApi;
+  if (!SUPPORTED_APIS.includes(api)) problems.push(`LLM_API must be one of ${SUPPORTED_APIS.join(", ")} (got "${api}")`);
+
+  const baseUrl = req("LLM_BASE_URL");
+  if (baseUrl && !/^https?:\/\//.test(baseUrl)) problems.push(`LLM_BASE_URL must start with http:// or https://`);
+
+  const apiKey = req("LLM_API_KEY");
+  const modelId = req("LLM_MODEL_ID");
+  const contextWindow = int("LLM_CONTEXT_WINDOW", 32768);
+  const maxTokens = int("LLM_MAX_TOKENS", 8192);
+  if (maxTokens >= contextWindow) problems.push(`LLM_MAX_TOKENS (${maxTokens}) must be smaller than LLM_CONTEXT_WINDOW (${contextWindow})`);
+
+  const reasoningRaw = env.LLM_REASONING?.trim() || "false";
+  if (reasoningRaw !== "true" && reasoningRaw !== "false") problems.push(`LLM_REASONING must be true or false`);
+
+  let temperature: number | undefined;
+  const tRaw = env.LLM_TEMPERATURE?.trim();
+  if (tRaw) {
+    temperature = Number(tRaw);
+    if (Number.isNaN(temperature) || temperature < 0 || temperature > 2) problems.push(`LLM_TEMPERATURE must be between 0 and 2`);
+  }
+
+  const cs = (env.LLM_CONSTRAINED_SAMPLING?.trim() || "prefer") as ConstrainedSamplingMode;
+  if (!["prefer", "require", "off"].includes(cs)) problems.push(`LLM_CONSTRAINED_SAMPLING must be prefer, require or off`);
+
+  const roleModelIds: Record<string, string> = {};
+  const compat: Record<string, string | boolean | number> = {};
+  for (const [k, v] of Object.entries(env)) {
+    const role = /^LLM_MODEL_ID_([A-Z_]+)$/.exec(k)?.[1];
+    if (role && v.trim()) roleModelIds[role.toLowerCase()] = v.trim();
+    const flag = /^LLM_COMPAT_([A-Z0-9_]+)$/.exec(k)?.[1];
+    if (flag && v.trim()) compat[camel(flag)] = parseScalar(v.trim());
+  }
+
+  const retry = { maxRetries: int("LLM_RETRY_MAX", 3, 0), baseDelayMs: int("LLM_RETRY_BASE_DELAY_MS", 2000) };
+
+  if (problems.length) throw new ConfigError(problems);
+
+  const warnings: string[] = [];
+  if (api !== "google-generative-ai" && /generativelanguage\.googleapis\.com/.test(baseUrl)) {
+    warnings.push(
+      "Gemini via its OpenAI-compatible endpoint drops tool-call thought signatures, which Gemini 3 models require on " +
+        "every multi-turn tool conversation (400 'missing a thought_signature'). Use the native API instead: " +
+        "LLM_API=google-generative-ai and LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta",
+    );
+  }
+
+  // Known endpoint quirks fill in compat flags the user did not set explicitly.
+  for (const preset of COMPAT_PRESETS) {
+    if (api === preset.api && preset.match.test(baseUrl)) {
+      for (const [k, v] of Object.entries(preset.compat)) if (!(k in compat)) compat[k] = v;
+    }
+  }
+
+  return {
+    llm: {
+      provider, api, baseUrl: baseUrl.replace(/\/+$/, ""), apiKey, modelId, contextWindow, maxTokens,
+      reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, compat, retry,
+    },
+    warnings,
+    homeDir: env.FACTORY_HOME?.trim() || `${cwd}/.factory`,
+  };
+}

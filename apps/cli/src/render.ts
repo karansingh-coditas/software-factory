@@ -1,5 +1,19 @@
 /** Terminal rendering of run events: one compact line per meaningful step. */
-import type { RunEvent, RunResult } from "@factory/orchestrator";
+import type { CommitPlan, RunEvent, RunResult, RunState } from "@factory/orchestrator";
+
+export function renderCommitPlan(plan: CommitPlan, indent = ""): string {
+  const lines = [`${indent}Commit plan (${plan.commits.length} commit${plan.commits.length === 1 ? "" : "s"} on ${plan.branch}):`];
+  for (const c of plan.commits) {
+    lines.push(`${indent}  ${c.id}  ${c.subject}${c.editedByUser ? "  (edited)" : ""}`);
+    lines.push(`${indent}      units ${c.unitIds.join(", ")} · ${c.files.length} file(s) +${c.insertions}/-${c.deletions}: ${c.files.join(", ")}`);
+    for (const b of c.body.split("\n").filter(Boolean).slice(0, 6)) lines.push(`${indent}      | ${b}`);
+  }
+  return lines.join("\n");
+}
+
+export function renderRunState(s: RunState): string {
+  return `${s.runId}  ${s.status.padEnd(17)} ${s.branch}  — ${s.brief.summary}`;
+}
 
 const STAGE_LABEL: Record<string, string> = {
   prepare: "Prepare", analyze: "Analyze", triage: "Triage", branch: "Branch",
@@ -54,6 +68,8 @@ export function renderResult(r: RunResult): string {
     validation_failed: "❌ Checks still failing — nothing committed",
     no_changes: "⚪ No changes were made",
     escalated: "🟠 Escalated — needs a human decision, nothing committed",
+    awaiting_approval: "📝 Ready — review the commit plan, then approve",
+    pushed: "🚀 Pushed",
     blocked_by_hygiene: "⛔ Blocked by diff hygiene — nothing committed",
     failed: "❌ Run failed",
   };
@@ -69,13 +85,27 @@ export function renderResult(r: RunResult): string {
     for (const f of r.review.remaining) lines.push(`     open [${f.severity}] ${f.file ?? f.requirementId ?? ""}: ${f.problem.slice(0, 140)}`);
   }
   if (r.branch) lines.push(`   branch:   ${r.branch}`);
-  if (r.commitSha) lines.push(`   commit:   ${r.commitSha.slice(0, 10)}  ${r.commitMessage?.split("\n")[0] ?? ""}`);
-  if (r.diffStat) lines.push(`   changes:\n${r.diffStat.split("\n").map((l) => `     ${l}`).join("\n")}`);
+  if (r.commitShas?.length) lines.push(`   commits:  ${r.commitShas.length} on ${r.branch} (last ${r.commitShas.at(-1)!.slice(0, 10)})`);
+  else if (r.commitSha) lines.push(`   commit:   ${r.commitSha.slice(0, 10)}  ${r.commitMessage?.split("\n")[0] ?? ""}`);
+  if (r.status === "awaiting_approval" && r.commitPlan) {
+    lines.push("");
+    lines.push(renderCommitPlan(r.commitPlan, "   "));
+    lines.push("");
+    lines.push(`   Next:  factory commits ${r.runId}            (edit messages / merge commits)`);
+    lines.push(`          factory approve ${r.runId}            (create the commits)`);
+    lines.push(`          factory push ${r.runId}               (push ${r.branch}, asks for confirmation)`);
+  }
+  if (r.diffStat) lines.push(`   changes:\n${r.diffStat.split("\n").map((l) => `     ${l.trim()}`).join("\n")}`);
   if (r.validation) {
     const v = r.validation.comparisons.map((c) => `${c.kind} ${c.verdict === "ok" ? "ok" : c.verdict.replace("_", " ")}`).join(", ");
     if (v) lines.push(`   checks:   ${v}`);
   }
-  if (r.brief?.assumptions.length) lines.push(`   assumed:  ${r.brief.assumptions.map((a) => a.text).join("; ")}`);
+  if (r.brief?.assumptions.length) {
+    lines.push("   assumed:");
+    const clip = (t: string) => (t.length > 150 ? `${t.slice(0, 147)}…` : t);
+    for (const a of r.brief.assumptions.slice(0, 5)) lines.push(`     - [${a.impact}] ${clip(a.text)}`);
+    if (r.brief.assumptions.length > 5) lines.push(`     … ${r.brief.assumptions.length - 5} more in artifacts/task_brief.json`);
+  }
   for (const q of r.questions ?? []) {
     lines.push(`   Q ${q.id}: ${q.question}`);
     for (const o of q.options) lines.push(`      - ${o.label}: ${o.tradeoffs}${q.recommendedOptionId === o.id ? " (recommended)" : ""}`);

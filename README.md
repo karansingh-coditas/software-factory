@@ -3,7 +3,28 @@
 Autonomous, model-efficient software factory built on the [Pi](https://github.com/earendil-works/pi) agent harness.
 Design: [`BLUEPRINT.md`](BLUEPRINT.md) · Brief: [`writing-block.md`](writing-block.md)
 
-## Status: Phase 3 — planning, work units, review & correction
+## Status: Phase 4 — commits, approval, guarded push
+
+The full journey from the brief now works from the CLI:
+
+```bash
+npm run factory -- run --repo <url|path> --task "..."     # ends "Ready — review the commit plan"
+npm run factory -- commits <run>                          # show the plan
+npm run factory -- commits <run> set C2 --subject "feat(orders): add cancel endpoint"
+npm run factory -- commits <run> merge C1                 # merge C1 into C2
+npm run factory -- approve <run>                          # create the commits on the factory branch
+npm run factory -- push <run>                             # type the branch name to confirm
+npm run factory -- runs                                   # list runs and their status
+```
+
+- **Commit plan from snapshots** — one commit per work unit; review corrections are folded into the unit that owns the file; corrections to files no unit touched get a final commit; tiny units merge; tier S is one commit.
+- **Exact composition** — each commit's tree is built from snapshot blobs with a private index (no patch replay). The last commit's tree must equal the reviewed tree, or nothing is committed.
+- **Commit Composer agent** writes messages in the repository's style (Conventional Commits detected from history), with a deterministic fallback. Accepted review findings are recorded in the last commit's body.
+- **Editable plan** — change subjects/bodies, merge adjacent commits. Reordering is refused (later units may depend on earlier ones).
+- **Guarded push** — your confirmation becomes a single-use, 15-minute approval token (only its hash is stored). The pre-push guard then requires: a valid token; a `factory/` branch that is not the default or protected; the remote URL unchanged since clone; exactly the commits this run created, authored by the factory, ending in the reviewed tree; and no different branch of the same name on the remote. One branch, explicit refspec, never force; your own pre-push hooks still run.
+- Run state persists in `.factory/runs/<id>/state.json`, so approval and push can happen later, from another shell.
+
+## Phase 3 — planning, work units, review & correction
 
 ```
 TRIAGE → tier (max of agent + deterministic floor) → [EXPLORE] → PLAN (tier M+) →
@@ -57,7 +78,7 @@ clones the repository into `.factory/runs/<runId>/workspace`, then:
 4. **Implement** — an agent edits the code with the relevant files pre-loaded, and can run the repo's checks via `run_check` (named checks only, no arbitrary shell).
 5. **Validate** — reruns the checks; only checks that passed in the baseline and fail now count against the change. New failures go back to the agent (up to 2 fix attempts).
 6. **Hygiene** — blocks diffs containing credentials or conflict markers.
-7. **Commit** — one local commit on the factory branch. **Nothing is pushed** (push arrives in P4, behind explicit approval).
+7. **Commit** — (P1) one local commit on the factory branch; since P4, a commit plan awaiting approval, and a push only after explicit confirmation.
 
 Every run leaves an audit trail: `events.jsonl`, typed artifacts (brief, baseline, validation, patch), command logs, and every Pi session.
 

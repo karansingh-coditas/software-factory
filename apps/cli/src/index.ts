@@ -18,30 +18,39 @@ import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
+import { cmdApprove, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
 
 const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../eval");
 
 const USAGE = `Usage:
-  factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--env <path>]
-  factory eval [--task <id,...>] [--context p1|p2] [--check-oracles] [--retrieval] [--env <path>]
 
-  --context p1|p2     context strategy for A/B comparison (default p2: repo map + Explorer)
-  --review off        skip review/correction (A/B comparison of what review adds)
-  --retrieval         deterministic retrieval benchmark (no LLM): keyword vs map recall of gold files
-  factory config:generate [--env <path>]
-  factory models:qualify  [--env <path>] [--trials <n>] [--probe <id,...>]
-                          [--delay <seconds>] [--rate-limit-wait <seconds>]
+  Run a task
+    factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--auto-commit]
+        Clone, understand, plan, implement, review. Stops with a commit plan awaiting your approval
+        (--auto-commit creates the commits right away). Never pushes.
 
-  --delay             pause between trials (helps with low requests-per-minute quotas)
-  --rate-limit-wait   wait before retrying a rate-limited trial (default 30)
+  After a run
+    factory runs                                         list runs
+    factory commits <run>                                show the commit plan
+    factory commits <run> set <C#> --subject "..." [--body "..."]
+    factory commits <run> merge <C#>                     merge a commit into the next one
+    factory approve <run>                                create the planned commits on the factory branch
+    factory push <run> [--confirm <branch>]              push the branch (asks you to type its name)
 
-  --rate-limit-wait   also applies to run/eval: wait before retrying a rate-limited agent
+  Evaluation
+    factory eval [--task <id,...>] [--context p1|p2] [--review off] [--check-oracles] [--retrieval]
+    factory models:qualify [--trials <n>] [--probe <id,...>] [--delay <s>]
 
-run never pushes: it commits on a new factory/* branch in its own clone under .factory/runs/.
-Exit codes for run: 0 committed, 2 needs input, 3 not committed (checks failing / no changes / blocked), 1 error.
-Exit codes for models:qualify: 0 qualified, 2 not qualified, 3 inconclusive (rate limits / outages)
+  Setup
+    factory config:generate
 
-Probes: ${PROBE_IDS.join(", ")}`;
+  Common options
+    --env <path>              factory .env (default ./.env)
+    --rate-limit-wait <s>     wait before retrying a rate-limited agent (default 30)
+
+  <run> is a run id, or any unique prefix/suffix of one.
+  Exit codes for run: 0 ready/committed, 2 needs input, 3 not committed (escalated, no changes, blocked), 1 error.
+  Probes: ${PROBE_IDS.join(", ")}`;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -60,6 +69,10 @@ async function main(argv: string[]): Promise<number> {
       retrieval: { type: "boolean" },
       context: { type: "string" },
       review: { type: "string" },
+      "auto-commit": { type: "boolean" },
+      subject: { type: "string" },
+      body: { type: "string" },
+      confirm: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -93,14 +106,23 @@ async function main(argv: string[]): Promise<number> {
         task,
         rt,
         rateLimit,
+        ...(values["auto-commit"] ? { autoCommit: true } : {}),
         onEvent: (e) => {
           const line = renderEvent(e);
           if (line) console.log(line);
         },
       });
       console.log(renderResult(result));
-      return result.status === "committed" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
+      return result.status === "committed" || result.status === "awaiting_approval" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
     }
+    case "runs":
+      return cmdRuns(config.homeDir);
+    case "commits":
+      return cmdCommits(config.homeDir, positionals.slice(1), { ...(values.subject !== undefined ? { subject: values.subject } : {}), ...(values.body !== undefined ? { body: values.body } : {}) });
+    case "approve":
+      return cmdApprove(config.homeDir, positionals[1]);
+    case "push":
+      return cmdPush(config.homeDir, positionals[1], values.confirm);
     case "eval": {
       const ids = values.task?.split(",").map((s) => s.trim()).filter(Boolean);
       const tasks = loadTasks(EVAL_ROOT, ids);

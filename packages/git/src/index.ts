@@ -227,6 +227,120 @@ export async function diffBetween(ws: string, a: string, b: string): Promise<str
   return (await git(ws, ["diff", "--no-color", "--no-ext-diff", a, b])).stdout;
 }
 
+// ── Commit composition plumbing (BLUEPRINT §11.4) ───────────────────────────
+// Commits are built from exact trees (temporary index + blobs from snapshots), never by replaying patches,
+// so composition cannot fail on context mismatches and the final tree is provably the reviewed one.
+
+export interface TreeEntry {
+  mode: string;
+  blob: string;
+}
+
+export async function treeOf(ws: string, commitish: string): Promise<string> {
+  return out(ws, ["rev-parse", `${commitish}^{tree}`]);
+}
+
+/** Mode and blob of a path at a commit, or null if the path does not exist there. */
+export async function entryAt(ws: string, commitish: string, path: string): Promise<TreeEntry | null> {
+  const line = (await git(ws, ["ls-tree", "-z", commitish, "--", path])).stdout.split("\0").find(Boolean);
+  if (!line) return null;
+  const m = /^(\d+) blob ([0-9a-f]+)\t/.exec(line);
+  return m ? { mode: m[1]!, blob: m[2]! } : null;
+}
+
+/** Build a tree: start from `base`, then set (entry) or delete (null) each path. Uses a private index file. */
+export async function buildTree(ws: string, base: string, changes: Map<string, TreeEntry | null>): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "sf-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index"), GIT_TERMINAL_PROMPT: "0" };
+  const run = (args: string[]) =>
+    new Promise<string>((resolve, reject) =>
+      execFile("git", args, { cwd: ws, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) =>
+        err ? reject(new GitError(`git ${args[0]} failed: ${stderr.trim() || err.message}`, args, stderr)) : resolve(stdout.trim()),
+      ),
+    );
+  try {
+    await run(["read-tree", base]);
+    for (const [path, entry] of changes) {
+      if (entry) await run(["update-index", "--add", "--cacheinfo", `${entry.mode},${entry.blob},${path}`]);
+      else await run(["update-index", "--force-remove", "--", path]);
+    }
+    return await run(["write-tree"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function commitTree(ws: string, tree: string, parent: string, message: string, identity: CommitIdentity): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "sf-msg-"));
+  const msgFile = join(dir, "MSG");
+  writeFileSync(msgFile, message.endsWith("\n") ? message : `${message}\n`);
+  try {
+    return await out(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit-tree", tree, "-p", parent, "-F", msgFile]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Point a factory branch at `commit` and make the working tree match it. Refuses non-factory and
+ * protected branches; used only after the composed tree has been verified.
+ */
+export async function moveFactoryBranch(ws: string, branch: string, commit: string, defaultBranch: string | null): Promise<void> {
+  if (!branch.startsWith(FACTORY_BRANCH_PREFIX) || isProtectedBranch(branch, defaultBranch)) {
+    throw new GitError(`Refusing to move "${branch}": not a factory working branch`, [], "");
+  }
+  const current = await out(ws, ["symbolic-ref", "--short", "HEAD"]);
+  if (current !== branch) throw new GitError(`Expected to be on ${branch}, but HEAD is ${current}`, [], "");
+  await git(ws, ["reset", "-q", "--hard", commit]);
+}
+
+export async function remoteUrl(ws: string, remote = "origin"): Promise<string | null> {
+  const r = await git(ws, ["remote", "get-url", remote], { allowFailure: true });
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+/** Recent commit subjects on the default branch, for matching the repository's message style. */
+export async function recentSubjects(ws: string, ref: string, n = 30): Promise<string[]> {
+  const r = await git(ws, ["log", `-${n}`, "--no-merges", "--format=%s", ref], { allowFailure: true });
+  return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+}
+
+export interface CommitInfo {
+  sha: string;
+  tree: string;
+  parents: string[];
+  author: string;
+  subject: string;
+}
+
+export async function commitsBetween(ws: string, base: string, head: string): Promise<CommitInfo[]> {
+  const r = await out(ws, ["log", "--reverse", "--format=%H%x00%T%x00%P%x00%an <%ae>%x00%s%x1e", `${base}..${head}`]);
+  return r.split("\x1e").map((s) => s.trim()).filter(Boolean).map((rec) => {
+    const [sha, tree, parents, author, subject] = rec.split("\0");
+    return { sha: sha!, tree: tree!, parents: parents!.split(" ").filter(Boolean), author: author!, subject: subject! };
+  });
+}
+
+/** Remote branch head, or null if the branch does not exist on the remote. */
+export async function remoteBranchHead(ws: string, remote: string, branch: string): Promise<string | null> {
+  const r = await git(ws, ["ls-remote", "--heads", remote, `refs/heads/${branch}`], { allowFailure: true });
+  if (r.code !== 0) throw new GitError(`Cannot reach remote ${remote}: ${r.stderr.trim()}`, [], r.stderr);
+  return r.stdout.trim().split(/\s+/)[0] || null;
+}
+
+/**
+ * Low-level push of exactly one branch with an explicit refspec and no force. Callers MUST run the
+ * pre-push guard first (orchestrator/push.ts); this function only refuses the obviously unsafe.
+ */
+export async function pushBranchUnguarded(ws: string, remote: string, branch: string, defaultBranch: string | null): Promise<string> {
+  if (!branch.startsWith(FACTORY_BRANCH_PREFIX) || isProtectedBranch(branch, defaultBranch)) {
+    throw new GitError(`Refusing to push "${branch}"`, [], "");
+  }
+  // No --no-verify: the user's own pre-push hooks (e.g. via a global core.hooksPath) still apply.
+  const r = await git(ws, ["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+  return `${r.stdout}${r.stderr}`.trim();
+}
+
 /** Discard all uncommitted work in the factory's own clone (used to roll back a failed attempt). */
 export async function resetWorkspace(ws: string): Promise<void> {
   const branch = await out(ws, ["symbolic-ref", "--short", "HEAD"]);

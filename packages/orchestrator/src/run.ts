@@ -24,18 +24,25 @@ import {
   triageSpec,
   type ExplorationResult,
 } from "@factory/agents";
-import { cloneRepo, commitStaged, createWorkingBranch, factoryBranchName, inspectRepo, revParse, stageAndDiff } from "@factory/git";
+import { cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, commandFor, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import { checkDiffHygiene, passed, runCommand, type CommandResult } from "@factory/validation";
 import { createRunContext } from "./context.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
-import { buildCommitMessage, contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunOptions, type RunResult, type RunStatus, type Stage } from "./types.ts";
+import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunOptions, type RunResult, type RunStatus, type Stage } from "./types.ts";
 import { executeUnits } from "./units.ts";
+import { approveCommits, prepareCommitPlan } from "./commits.ts";
+import { saveRunState, type RunState } from "./state.ts";
 
 export * from "./types.ts";
 export { tierFloor, maxTier } from "./tiering.ts";
 export { reviewPasses } from "./review.ts";
+export * from "./state.ts";
+export * from "./commitplan.ts";
+export * from "./commits.ts";
+export * from "./push.ts";
+export { composeCommits, renderMessage } from "./compose.ts";
 
 export async function runTask(opts: RunOptions): Promise<RunResult> {
   const started = Date.now();
@@ -244,17 +251,50 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     }
     emit({ type: "stage", stage: "hygiene", status: "done" });
 
-    // ── COMMIT (local only) ──────────────────────────────────────────────────
-    emit({ type: "stage", stage: "commit", status: "start" });
-    const accepted = result.review?.remaining ?? [];
-    const message = buildCommitMessage(brief, runId, { units: units.outcomes, reviewNotes: accepted });
-    const commitSha = await commitStaged(ws, message, ctx.identity, gitState.defaultBranch);
+    // ── COMMIT PREP → AWAITING APPROVAL (→ COMMIT with autoCommit) ──────────
+    emit({ type: "stage", stage: "commit", status: "start", detail: "preparing commit plan" });
+    // The reviewed, validated tree is the invariant every composed commit sequence must end in.
+    const final = await snapshotWorkspace(ws, runId, "final", head, ctx.identity);
+    const done = units.outcomes.filter((u) => u.status === "done" && u.snapshot);
+    const state: RunState = {
+      version: 1,
+      runId,
+      status: "awaiting_approval",
+      source: opts.source,
+      runDir,
+      workspaceDir: ws,
+      branch,
+      baseSha: gitState.headSha,
+      defaultBranch: gitState.defaultBranch,
+      remote: { name: "origin", url: await remoteUrl(ws) },
+      identity: ctx.identity,
+      brief,
+      tier,
+      units: await Promise.all(done.map(async (u) => ({
+        unitId: u.unitId,
+        title: u.title,
+        intent: plan.units.find((p) => p.id === u.unitId)?.intent ?? u.title,
+        snapshot: (await revParse(ws, u.snapshot!))!,
+      }))),
+      finalSnapshot: final.commit,
+      finalTreeSha: final.tree,
+      hygieneBlocking: false,
+      updatedAt: new Date().toISOString(),
+    };
+    saveRunState(state);
+    const commitPlan = await prepareCommitPlan(state, opts.task, (spec, prompt) => ctx.agent(spec, prompt), result.review?.remaining ?? []);
+    result.commitPlan = commitPlan;
+    emit({ type: "stage", stage: "commit", status: "done", detail: `${commitPlan.commits.length} commit(s) planned: ${commitPlan.commits.map((c) => c.subject).join(" | ")}` });
+    if (!opts.autoCommit) return finish("awaiting_approval");
+
+    const approved = await approveCommits(state);
     if (gitState.defaultBranch) {
       const after = await revParse(ws, `refs/heads/${gitState.defaultBranch}`);
       if (after && after !== gitState.headSha) return fail("commit", `Default branch ${gitState.defaultBranch} moved during the run (${after}); aborting.`);
     }
-    emit({ type: "stage", stage: "commit", status: "done", detail: `${commitSha.slice(0, 8)} on ${branch}${accepted.length ? ` (with ${accepted.length} accepted review note(s))` : ""}` });
-    return finish("committed", { commitSha, commitMessage: message });
+    const last = approved.shas.at(-1)!;
+    const message = (await git(ws, ["log", "-1", "--format=%B", last])).stdout;
+    return finish("committed", { commitSha: last, commitShas: approved.shas, commitMessage: message });
   } catch (err) {
     return fail(ctx.currentStage, err instanceof Error ? err.message : String(err));
   }

@@ -18,7 +18,10 @@ export type RunEvent =
   | { type: "finding"; round: number; finding: ReviewFinding };
 
 export type RunStatus =
+  /** Reviewed and validated; a commit plan awaits the user's approval (default end of `factory run`). */
+  | "awaiting_approval"
   | "committed"
+  | "pushed"
   | "needs_input"
   /** A unit could not be made to pass its checks within budget, or blocking review findings remain. */
   | "escalated"
@@ -59,6 +62,9 @@ export interface RunResult {
   branch?: string;
   commitSha?: string;
   commitMessage?: string;
+  /** All commits created (oldest first), when committed. */
+  commitShas?: string[];
+  commitPlan?: import("./commitplan.ts").CommitPlan;
   brief?: TaskBrief;
   tier?: Tier;
   plan?: Plan;
@@ -99,6 +105,11 @@ export interface RunOptions {
   explorer?: "auto" | "always" | "never";
   /** "p2" (default): map-ranked pack + Explorer. "p1": keyword selection only — kept for A/B evaluation. */
   contextStrategy?: "p1" | "p2";
+  /**
+   * Create the planned commits immediately instead of stopping for approval (evals, scripted use).
+   * Pushing is never automatic.
+   */
+  autoCommit?: boolean;
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
 }

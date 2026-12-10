@@ -1,126 +1,31 @@
-import { cpSync, existsSync, readFileSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "@factory/config";
 import { git } from "@factory/git";
 import { runTask, type RunEvent } from "@factory/orchestrator";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
 import { passed, runCommand } from "@factory/validation";
-import { startMockLlm, textOf, type MockLlm, type MockTurn, type RecordedRequest } from "../../../packages/pi-runtime/test/mock-llm.ts";
+import { startMockLlm } from "../../../packages/pi-runtime/test/mock-llm.ts";
 import { materializeFixture } from "../src/eval.ts";
+import {
+  BRIEF, EVAL_ROOT, FIX_EDIT, TASK, closeMock, goodImplementer, harness, hiddenTestsPass, parse, setup, submit, unit,
+  type Conversation, type MockTurn,
+} from "./harness.ts";
 
-const EVAL_ROOT = resolve(__dirname, "../../../eval");
-const TASK = "slugify leaves a trailing hyphen when the title ends with punctuation. Fix it.";
-
-const BRIEF = {
-  summary: "Strip leading and trailing hyphens in slugify",
-  taskType: "bugfix",
-  requirements: [{ id: "R1", text: "slugify('Hello World!') returns 'hello-world'", source: "user" }],
-  assumptions: [],
-  questions: [],
-  tier: "S",
-  tierSignals: ["one function"],
-  outOfScope: [],
-};
-
-const FIX_EDIT = { path: "src/strings.js", edits: [{ oldText: '.replace(/^-/, "");', newText: '.replace(/^-+|-+$/g, "");' }] };
-
-interface Conversation {
-  role: "triage" | "explorer" | "planner" | "analyst" | "reviewer" | "implementer";
-  /** Review pass for reviewers ("combined", "requirements", ...). */
-  pass?: string;
-  toolResults: string[];
-  lastUser: string;
-  req: RecordedRequest;
-}
-
-function parse(req: RecordedRequest): Conversation {
-  const msgs = req.body.messages;
-  const system = msgs.filter((m) => m.role === "system" || m.role === "developer").map((m) => textOf(m.content)).join("");
-  const users = msgs.filter((m) => m.role === "user").map((m) => textOf(m.content));
-  // Tool results since the latest user message only: each prompt (incl. fix prompts) starts a fresh exchange.
-  const lastUserIdx = msgs.map((m) => m.role).lastIndexOf("user");
-  const toolResults = msgs.slice(lastUserIdx).filter((m) => m.role === "tool").map((m) => textOf(m.content));
-  const reviewer = /You are a (\w+) reviewer/.exec(system);
-  const role: Conversation["role"] = system.includes("Triage agent") ? "triage"
-    : system.includes("Explorer agent") ? "explorer"
-    : system.includes("Planner agent") ? "planner"
-    : system.includes("Failure Analyst") ? "analyst"
-    : reviewer ? "reviewer"
-    : "implementer";
-  return { role, ...(reviewer ? { pass: reviewer[1] === "code" ? "combined" : reviewer[1] } : {}), toolResults, lastUser: users.at(-1) ?? "", req };
-}
-
-/** A clean review: no findings, every requirement in the prompt covered. */
-function cleanReview(c: Conversation): MockTurn {
-  const ids = [...c.lastUser.matchAll(/^- (R\d+):/gm)].map((m) => m[1]!);
-  const wantsCoverage = c.pass === "combined" || c.pass === "requirements";
-  return submit({ findings: [], coverage: wantsCoverage ? ids.map((id) => ({ requirementId: id, status: "covered", evidence: "in the diff" })) : [] });
-}
-
-const submit = (args: unknown): MockTurn => ({ toolCalls: [{ name: "submit_result", args }] });
-const unit = (files: string[], status = "done") => submit({ unitId: "U1", status, filesChanged: files, summary: "done", testsAddedOrUpdated: [] });
-
-/** Competent implementer: read, edit, run tests, submit. */
-function goodImplementer(c: Conversation): MockTurn {
-  if (c.toolResults.length === 0) return { toolCalls: [{ name: "read", args: { path: "src/strings.js" } }] };
-  if (c.toolResults.length === 1) return { toolCalls: [{ name: "edit", args: FIX_EDIT }] };
-  if (c.toolResults.length === 2) return { toolCalls: [{ name: "run_check", args: { kind: "test" } }] };
-  return unit(["src/strings.js"]);
-}
-
-let mock: MockLlm | undefined;
-afterEach(async () => {
-  await mock?.close();
-  mock = undefined;
-});
-
-/**
- * Scripts return a turn, or undefined to fall back to defaults: reviewers approve, the analyst points
- * at the first file in the unit. Tests only script the roles they care about.
- */
-type Script = (c: Conversation) => MockTurn | undefined;
-function withDefaults(script: Script, custom: readonly Conversation["role"][] = []) {
-  return (c: Conversation): MockTurn => {
-    const defaulted = (c.role === "reviewer" || c.role === "analyst") && !custom.includes(c.role);
-    const turn = defaulted ? undefined : script(c);
-    if (turn) return turn;
-    if (c.role === "reviewer") return cleanReview(c);
-    if (c.role === "analyst") {
-      const file = /^\+\+\+ b\/(.+)$/m.exec(c.lastUser)?.[1] ?? "README.md"; // first file in the diff shown to it
-      return submit({ fixTasks: [{ file, problem: "a check broke", suggestedFix: "restore it" }], preexistingOrFlaky: false });
-    }
-    throw new Error(`unscripted ${c.role} turn`);
-  };
-}
-
-async function setup(script: Script, fixture = "node-strings", custom: readonly Conversation["role"][] = []) {
-  const full = withDefaults(script, custom);
-  mock = await startMockLlm((req) => full(parse(req)));
-  const home = mkdtempSync(join(tmpdir(), "sf-run-"));
-  const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0" }));
-  const source = await materializeFixture(EVAL_ROOT, fixture);
-  const mainBefore = (await git(source, ["rev-parse", "main"])).stdout.trim();
-  const events: RunEvent[] = [];
-  return { rt, source, mainBefore, events, onEvent: (e: RunEvent) => events.push(e) };
-}
-
-async function hiddenTestsPass(workspace: string) {
-  cpSync(join(EVAL_ROOT, "tasks", "ns-slug-trailing", "hidden"), workspace, { recursive: true });
-  return passed(await runCommand({ kind: "test", command: "node --test", source: "oracle" }, { cwd: workspace, timeoutMs: 60_000 }));
-}
+afterEach(closeMock);
 
 describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, () => {
   it("clones, triages, implements, validates and commits on a factory branch", async () => {
     const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
     expect(r.branch).toMatch(/^factory\/bugfix-strip-leading-and-trailing-hyphens[a-z-]*-[0-9a-f]{6}$/);
     expect(r.branch!.length).toBeLessThanOrEqual("factory/".length + 12 + 1 + 40 + 1 + 6);
-    expect(r.commitMessage).toMatch(/^fix: strip leading and trailing hyphens in slugify\n/);
+    // Message written by the Commit Composer (mocked), with the run trailer added by the factory.
+    expect(r.commitMessage).toMatch(/^feat: change c1\n\nBody of C1\.\n\nFactory-Run: \d{8}-\d{6}-[0-9a-f]{6}\n/);
     expect(r.filesChanged).toEqual([{ status: "M", path: "src/strings.js" }]);
     expect(r.validation?.ok).toBe(true);
 
@@ -159,12 +64,12 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       }
       return unit(["src/strings.js"]);
     });
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
     expect(s.events.filter((e) => e.type === "stage" && e.stage === "validate" && e.status === "failed")).toHaveLength(1);
     expect(s.events.some((e) => e.type === "stage" && e.stage === "implement" && e.status === "start" && e.detail === "U1 fix attempt 1")).toBe(true);
-    const fixPrompt = mock!.requests.map((q) => parse(q).lastUser).find((u) => /passed before/.test(u) && u.includes("Diagnosis"));
+    const fixPrompt = harness.mock!.requests.map((q) => parse(q).lastUser).find((u) => /passed before/.test(u) && u.includes("Diagnosis"));
     expect(fixPrompt).toMatch(/capitalize/); // the failing test output reached the model
     expect(await hiddenTestsPass(r.workspaceDir)).toBe(true);
   });
@@ -177,7 +82,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       }
       return unit(["src/strings.js"]);
     });
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, maxFixAttempts: 1, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, maxFixAttempts: 1, onEvent: s.onEvent });
     expect(r.status).toBe("escalated");
     expect(r.units?.[0]).toMatchObject({ unitId: "U1", status: "failed", attempts: 2 });
     expect(r.commitSha).toBeUndefined();
@@ -190,16 +95,16 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       options: [{ id: "a", label: "Keep", tradeoffs: "i18n" }, { id: "b", label: "Strip", tradeoffs: "ASCII only" }],
     };
     const s = await setup((c) => (c.role === "triage" ? submit({ ...BRIEF, questions: [question] }) : goodImplementer(c)));
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt });
     expect(r.status).toBe("needs_input");
     expect(r.questions?.[0]?.question).toBe("Keep unicode letters?");
     expect(r.branch).toBeUndefined();
-    expect(mock!.requests.every((q) => parse(q).role === "triage")).toBe(true);
+    expect(harness.mock!.requests.every((q) => parse(q).role === "triage")).toBe(true);
   });
 
   it("reports no_changes when the implementer changes nothing", async () => {
     const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : unit([], "blocked")));
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt });
     expect(r.status).toBe("no_changes");
   });
 
@@ -217,7 +122,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (c.toolResults.length === 0) return { toolCalls: [{ name: "edit", args: { path: "src/config.js", edits: [{ oldText: "VIP_DISCOUNT_RATE = 0.01", newText: "VIP_DISCOUNT_RATE = 0.1" }] } }] };
       return unit(["src/config.js"]);
     }, "node-shop");
-    const r = await runTask({ source: s.source, task: "VIP customers should get 10% off, but they only get 1%.", rt: s.rt, explorer: "always", onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: "VIP customers should get 10% off, but they only get 1%.", rt: s.rt, explorer: "always", onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
     expect(explorerAttempts).toBe(2);
@@ -225,7 +130,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     const pack = JSON.parse(readFileSync(join(r.runDir, "artifacts", "context_pack.json"), "utf8"));
     expect(pack.files[0]).toMatchObject({ path: "src/config.js", origin: "target" });
     expect(pack.files.map((f: { path: string }) => f.path)).toContain("src/services/discounts.js");
-    const implPrompt = mock!.requests.map((q) => parse(q)).find((c) => c.role === "implementer")!.lastUser;
+    const implPrompt = harness.mock!.requests.map((q) => parse(q)).find((c) => c.role === "implementer")!.lastUser;
     expect(implPrompt).toMatch(/Where to make the change[\s\S]*src\/config\.js \(VIP_DISCOUNT_RATE lives here\)/);
     expect(implPrompt).toMatch(/## Conventions in this repository[\s\S]*ES modules/);
     const knowledge = JSON.parse(readFileSync(join(r.runDir, "artifacts", "repo_knowledge.json"), "utf8"));
@@ -242,17 +147,17 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       return unit([], "blocked");
     };
     const roomy = await setup(script, "node-shop");
-    await runTask({ source: roomy.source, task: "VIP customers should get 10% off.", rt: roomy.rt, onEvent: roomy.onEvent });
+    await runTask({ autoCommit: true, source: roomy.source, task: "VIP customers should get 10% off.", rt: roomy.rt, onEvent: roomy.onEvent });
     expect(roomy.events.some((e) => e.type === "stage" && e.stage === "explore")).toBe(false);
     expect(roomy.events.some((e) => e.type === "info" && /fits the context budget/.test(e.message))).toBe(true);
-    await mock!.close();
+    await harness.mock!.close();
 
     // Same repo, model with a small context window: the source no longer fits, so the Explorer runs.
-    mock = await startMockLlm((req) => script(parse(req)));
+    harness.mock = await startMockLlm((req) => script(parse(req)));
     const home = mkdtempSync(join(tmpdir(), "sf-run-"));
-    const smallRt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0", LLM_CONTEXT_WINDOW: "8192", LLM_MAX_TOKENS: "2048" }));
+    const smallRt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: harness.mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0", LLM_CONTEXT_WINDOW: "8192", LLM_MAX_TOKENS: "2048" }));
     const events: RunEvent[] = [];
-    await runTask({ source: await materializeFixture(EVAL_ROOT, "node-shop"), task: "VIP customers should get 10% off.", rt: smallRt, onEvent: (e) => events.push(e) });
+    await runTask({ autoCommit: true, source: await materializeFixture(EVAL_ROOT, "node-shop"), task: "VIP customers should get 10% off.", rt: smallRt, onEvent: (e) => events.push(e) });
     expect(events.some((e) => e.type === "stage" && e.stage === "explore" && e.status === "done")).toBe(true);
   });
 
@@ -262,7 +167,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (c.role === "explorer") throw new Error("explorer must not run under p1");
       return unit([], "blocked");
     }, "node-shop");
-    const r = await runTask({ source: s.source, task: "VIP customers should get 10% off.", rt: s.rt, contextStrategy: "p1" });
+    const r = await runTask({ autoCommit: true, source: s.source, task: "VIP customers should get 10% off.", rt: s.rt, contextStrategy: "p1" });
     expect(r.status).toBe("no_changes");
     expect(s.events.some((e) => e.type === "stage" && e.stage === "explore")).toBe(false);
     expect(JSON.parse(readFileSync(join(r.runDir, "artifacts", "context_pack.json"), "utf8")).strategy).toBe("p1");
@@ -304,7 +209,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (c.toolResults.length === 0) return { toolCalls: [{ name: "edit", args: u === "U1" ? VIP_EDIT : HEALTH_EDIT }] };
       return submit({ unitId: u, status: "done", filesChanged: [u === "U1" ? "src/config.js" : "src/http/handlers/health.js"], summary: `did ${u}`, testsAddedOrUpdated: [] });
     }, "node-shop");
-    const r = await runTask({ source: s.source, task: "VIP 10% and version on health", rt: s.rt, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: "VIP 10% and version on health", rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
     expect(r.tier).toBe("M");
@@ -317,13 +222,15 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     const u1 = (await git(r.workspaceDir, ["rev-parse", `refs/factory/${r.runId}/U1`])).stdout.trim();
     expect((await git(r.workspaceDir, ["rev-parse", `refs/factory/${r.runId}/U2^`])).stdout.trim()).toBe(u1);
     expect((await git(r.workspaceDir, ["rev-parse", `${r.branch}^`])).stdout.trim()).toBe(s.mainBefore);
-    expect(r.commitMessage).toMatch(/Units:\n- U1 Raise VIP rate\n- U2 Report version on health/);
+    // Both units change one line each: tiny groups merge, so the plan has a single commit covering U1+U2.
+    expect(r.commitPlan?.commits.map((c) => c.unitIds)).toEqual([["U1", "U2"]]);
+    expect(r.commitShas).toHaveLength(1);
     // Tier M reviews requirements, correctness and tests.
-    const passes = mock!.requests.map((q) => parse(q)).filter((c) => c.role === "reviewer").map((c) => c.pass);
+    const passes = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "reviewer").map((c) => c.pass);
     expect(new Set(passes)).toEqual(new Set(["requirements", "correctness", "tests"]));
     expect(r.review).toMatchObject({ rounds: 1, remaining: [] });
     // Unit 2's prompt knows what unit 1 did.
-    const u2Prompt = mock!.requests.map((q) => parse(q)).find((c) => c.role === "implementer" && unitFor(c) === "U2")!.lastUser;
+    const u2Prompt = harness.mock!.requests.map((q) => parse(q)).find((c) => c.role === "implementer" && unitFor(c) === "U2")!.lastUser;
     expect(u2Prompt).toMatch(/Already done[\s\S]*U1 Raise VIP rate: did U1/);
   });
 
@@ -337,7 +244,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (c.toolResults.length === 0 && !/passed before/.test(c.lastUser)) return { toolCalls: [{ name: "write", args: { path: "src/http/handlers/health.js", content: "export function healthHandler() {\n  return { status: 500, body: {} };\n}\n" } }] };
       return submit({ unitId: "U2", status: "done", filesChanged: ["src/http/handlers/health.js"], summary: "tried", testsAddedOrUpdated: [] });
     }, "node-shop");
-    const r = await runTask({ source: s.source, task: "VIP 10% and version on health", rt: s.rt, maxFixAttempts: 1, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: "VIP 10% and version on health", rt: s.rt, maxFixAttempts: 1, onEvent: s.onEvent });
 
     expect(r.status).toBe("escalated");
     expect(r.error).toMatch(/Unit U2 \(Report version on health\) could not be made to pass/);
@@ -376,7 +283,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       }
       return goodImplementer(c);
     }, "node-strings", ["reviewer"]);
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
     expect(r.review).toMatchObject({ rounds: 2, resolved: 1, remaining: [] });
@@ -396,7 +303,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (/Reviewers found problems/.test(c.lastUser)) return submit({ unitId: "review", status: "done", filesChanged: ["src/strings.js"], summary: "no-op", testsAddedOrUpdated: [] });
       return goodImplementer(c);
     }, "node-strings", ["reviewer"]);
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, maxReviewRounds: 1 });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, maxReviewRounds: 1 });
 
     expect(r.status).toBe("escalated");
     expect(r.commitSha).toBeUndefined();
@@ -419,7 +326,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       }
       return goodImplementer(c);
     }, "node-strings", ["reviewer"]);
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
 
     expect(s.events.some((e) => e.type === "stage" && e.stage === "correct" && e.status === "failed" && /rolled back/.test(e.detail ?? ""))).toBe(true);
     expect(readFileSync(join(r.workspaceDir, "src/strings.js"), "utf8")).toContain("str[0].toUpperCase()");
@@ -435,7 +342,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
       if (c.toolResults.length === 0) return { toolCalls: [{ name: "write", args: { path: "src/config.js", content: 'export const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789AB";\n' } }] };
       return unit(["src/config.js"]);
     });
-    const r = await runTask({ source: s.source, task: TASK, rt: s.rt });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt });
     expect(r.status).toBe("blocked_by_hygiene");
     expect(r.hygiene?.[0]).toMatchObject({ rule: "secret", file: "src/config.js" });
     expect(r.commitSha).toBeUndefined();

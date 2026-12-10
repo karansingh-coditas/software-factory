@@ -7,3 +7,4 @@ export * from "./explorer.ts";
 export * from "./planner.ts";
 export * from "./reviewer.ts";
 export * from "./analyst.ts";
+export * from "./composer.ts";

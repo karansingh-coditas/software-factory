@@ -169,6 +169,7 @@ export async function runEval(
       source,
       task: t.task,
       rt,
+      autoCommit: true, // evals grade the committed result; pushing is never part of an eval
       ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
       ...(opts.contextStrategy ? { contextStrategy: opts.contextStrategy } : {}),
       ...(opts.review ? { review: opts.review } : {}),

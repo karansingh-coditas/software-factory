@@ -8,3 +8,6 @@ export * from "./planner.ts";
 export * from "./reviewer.ts";
 export * from "./analyst.ts";
 export * from "./composer.ts";
+export * from "./curator.ts";
+export * from "./architect.ts";
+export * from "./milestones.ts";

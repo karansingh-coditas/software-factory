@@ -38,7 +38,7 @@ export interface ReviewOutcome {
 
 export async function reviewAndCorrect(
   ctx: RunContext,
-  args: { brief: TaskBrief; plan: Plan; tier: Tier; head: string; newFiles: string[] },
+  args: { brief: TaskBrief; plan: Plan; tier: Tier; head: string; newFiles: string[]; /** Diff base (default: the run's base); a milestone reviews only its own changes. */ base?: string; /** Artifact name prefix, e.g. "M2_". */ label?: string },
 ): Promise<ReviewOutcome> {
   const { ws, baseline, checks = [] } = ctx;
   if (!baseline || !ctx.baseSha || !ctx.rk) throw new Error("review called before analysis");
@@ -59,8 +59,9 @@ export async function reviewAndCorrect(
   for (; ; round++) {
     ctx.emit({ type: "stage", stage: "review", status: "start", detail: `round ${round + 1}: ${passes.join(", ")}` });
     await ctx.cleanTooling();
-    const diff = await currentDiff(ctx, ctx.baseSha);
-    const files = (await changedBetween(ws, ctx.baseSha, head)).map((f) => f.path);
+    const base = args.base ?? ctx.baseSha;
+    const diff = await currentDiff(ctx, base);
+    const files = (await changedBetween(ws, base, head)).map((f) => f.path);
     const prompt = renderReviewPrompt({ brief: args.brief, plan: args.plan, conventions, diff, files, maxDiffChars: Math.floor(budget * 0.6) });
 
     const found: ReviewFinding[] = [];
@@ -72,7 +73,7 @@ export async function reviewAndCorrect(
         continue;
       }
       const normalized = normalizeFindings(ws, out.value, args.newFiles);
-      ctx.save(`review_r${round + 1}_${pass}.json`, { raw: out.value, normalized });
+      ctx.save(`${args.label ?? ""}review_r${round + 1}_${pass}.json`, { raw: out.value, normalized });
       if (normalized.some(actionable)) passesWithIssues.add(pass);
       found.push(...normalized);
     }

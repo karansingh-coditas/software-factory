@@ -66,6 +66,8 @@ export const DEFAULT_SANDBOX_IMAGES: Record<string, string> = {
   go: "golang:1.23-bookworm",
   rust: "rust:1-slim-bookworm",
   java: "maven:3-eclipse-temurin-21",
+  gradle: "gradle:8-jdk21",
+  dotnet: "mcr.microsoft.com/dotnet/sdk:8.0",
   default: "node:22-bookworm-slim",
 };
 

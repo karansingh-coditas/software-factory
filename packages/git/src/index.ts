@@ -149,12 +149,12 @@ async function branchExists(ws: string, name: string): Promise<boolean> {
 }
 
 /** Create and switch to a new factory branch. Never reuses an existing name: bumps a numeric suffix. */
-export async function createWorkingBranch(ws: string, desired: string, defaultBranch: string | null): Promise<string> {
+export async function createWorkingBranch(ws: string, desired: string, defaultBranch: string | null, startPoint?: string): Promise<string> {
   if (!desired.startsWith(FACTORY_BRANCH_PREFIX)) throw new GitError(`Working branches must start with ${FACTORY_BRANCH_PREFIX}`, [], "");
   let name = desired;
   for (let i = 2; await branchExists(ws, name); i++) name = `${desired}-${i}`;
   if (isProtectedBranch(name, defaultBranch)) throw new GitError(`Refusing to use protected branch ${name}`, [], "");
-  await git(ws, ["switch", "-c", name]);
+  await git(ws, ["switch", "-c", name, ...(startPoint ? [startPoint] : [])]);
   return name;
 }
 
@@ -307,6 +307,25 @@ export async function commitTree(ws: string, tree: string, parent: string, messa
   writeFileSync(msgFile, message.endsWith("\n") ? message : `${message}\n`);
   try {
     return await out(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit-tree", tree, "-p", parent, "-F", msgFile]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * An empty repository has no commit to branch from: create a root commit with an EMPTY tree (no branch
+ * points at it yet). Its tree comes from the empty index, so it works for SHA-1 and SHA-256 repositories.
+ */
+export async function createRootCommit(ws: string, message: string, identity: CommitIdentity): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "sf-root-"));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
+    const tree = await new Promise<string>((resolve, reject) =>
+      execFile("git", ["write-tree"], { cwd: ws, env, windowsHide: true }, (err, stdout, stderr) => (err ? reject(new GitError(`git write-tree failed: ${stderr}`, ["write-tree"], stderr)) : resolve(stdout.trim()))),
+    );
+    const msgFile = join(dir, "MSG");
+    writeFileSync(msgFile, message.endsWith("\n") ? message : `${message}\n`);
+    return await out(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit-tree", tree, "-F", msgFile]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

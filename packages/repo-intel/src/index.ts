@@ -100,18 +100,34 @@ const MANIFESTS = ["package.json", "pyproject.toml", "setup.py", "requirements.t
  * (monorepos such as backend/ + frontend/, or apps/web). Sub-packages of a root npm/pnpm/yarn
  * workspace are left to the root's own scripts.
  */
+const JVM_MANIFESTS = new Set(["pom.xml", "build.gradle", "build.gradle.kts"]);
+const isSolution = (n: string) => /\.slnx?$/i.test(n);
+const isDotnetProject = (n: string) => /\.(cs|fs|vb)proj$/i.test(n);
+
 export function findProjectDirs(ws: string, files: string[]): string[] {
-  const dirs = new Set<string>();
+  const manifests = new Map<string, string[]>();
   for (const f of files) {
     const parts = f.split("/");
     const name = parts.at(-1)!;
-    if (!MANIFESTS.includes(name) || parts.length > 3) continue;
-    dirs.add(parts.slice(0, -1).join("/"));
+    if (!(MANIFESTS.includes(name) || isSolution(name) || isDotnetProject(name)) || parts.length > 3) continue;
+    const dir = parts.slice(0, -1).join("/");
+    manifests.set(dir, [...(manifests.get(dir) ?? []), name]);
   }
   const rootPkg = readJson(join(ws, "package.json"));
   const rootWorkspaces = !!rootPkg?.workspaces || existsSync(join(ws, "pnpm-workspace.yaml"));
-  return [...dirs]
+  // Aggregators build their children themselves: a multi-module Maven/Gradle build, or a .NET solution.
+  const jvmAggregator = (d: string) => existsSync(join(ws, d, "settings.gradle")) || existsSync(join(ws, d, "settings.gradle.kts")) || /<modules>/.test(safeRead(join(ws, d, "pom.xml")));
+  const hasSolution = (d: string) => (manifests.get(d) ?? []).some(isSolution);
+  const ancestors = (d: string) => [...manifests.keys()].filter((a) => a !== d && (a === "" || d.startsWith(`${a}/`)));
+  return [...manifests.keys()]
     .filter((d) => d === "" || !(rootWorkspaces && existsSync(join(ws, d, "package.json")) && !MANIFESTS.slice(1).some((m) => existsSync(join(ws, d, m)))))
+    .filter((d) => {
+      const own = manifests.get(d) ?? [];
+      const up = ancestors(d);
+      if (own.every((m) => JVM_MANIFESTS.has(m)) && up.some(jvmAggregator)) return false;
+      if (own.every(isDotnetProject) && up.some(hasSolution)) return false;
+      return true;
+    })
     .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
 }
 
@@ -237,16 +253,66 @@ function otherProjects(c: Ctx): string | undefined {
     c.add({ kind: "test", command: "cargo test", source: `${prefix}Cargo.toml`, stack: "rust" });
     return "rust";
   }
+  // Dependency caches live in the run's tool dir, so installs (with network) fill them and checks
+  // (without network inside containers) run offline from them.
+  const tool = (...p: string[]) => (c.platform === "win32" ? join(c.toolDir, ...p) : [c.toolDir, ...p].join("/"));
   if (existsSync(join(abs, "pom.xml"))) {
-    c.add({ kind: "test", command: "mvn -q test", source: `${prefix}pom.xml`, stack: "java" });
+    const wrapper = existsSync(join(abs, "mvnw")) || existsSync(join(abs, "mvnw.cmd"));
+    const mvn = `${wrapper ? (c.platform === "win32" ? "mvnw.cmd" : "./mvnw") : "mvn"} -B -q -Dmaven.repo.local=${q(tool("m2"))}`;
+    const src = `${prefix}pom.xml`;
+    c.add({ kind: "install", command: `${mvn} -DskipTests test-compile dependency:resolve`, source: src, stack: "java" });
+    c.add({ kind: "build", command: `${mvn} -o -DskipTests compile`, source: src, stack: "java" });
+    c.add({ kind: "test", command: `${mvn} -o test`, source: src, stack: "java" });
     return "java-maven";
   }
-  if (existsSync(join(abs, "build.gradle")) || existsSync(join(abs, "build.gradle.kts"))) {
+  const gradleFile = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].find((f) => existsSync(join(abs, f)));
+  if (gradleFile) {
     const gradle = existsSync(join(abs, "gradlew")) ? (c.platform === "win32" ? "gradlew.bat" : "./gradlew") : "gradle";
-    c.add({ kind: "test", command: `${gradle} test`, source: `${prefix}build.gradle`, stack: "java" });
+    const env = { GRADLE_USER_HOME: tool("gradle") };
+    const src = `${prefix}${gradleFile}`;
+    c.add({ kind: "install", command: `${gradle} --no-daemon -q dependencies`, source: src, env, stack: "gradle" });
+    c.add({ kind: "build", command: `${gradle} --no-daemon --offline -q assemble`, source: src, env, stack: "gradle" });
+    c.add({ kind: "test", command: `${gradle} --no-daemon --offline -q test`, source: src, env, stack: "gradle" });
     return "java-gradle";
   }
+  const dotnet = dotnetEntry(c, abs);
+  if (dotnet) {
+    const env = { DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1", NUGET_PACKAGES: tool("nuget") };
+    const src = `${prefix}${dotnet.entry}`;
+    const target = dotnet.entry.includes("/") ? ` ${q(dotnet.entry)}` : dotnet.single ? "" : ` ${q(dotnet.entry)}`;
+    c.add({ kind: "install", command: `dotnet restore${target}`, source: src, env, stack: "dotnet" });
+    c.add({ kind: "build", command: `dotnet build${target} --no-restore -nologo`, source: src, env, stack: "dotnet" });
+    if (dotnet.hasTests) c.add({ kind: "test", command: `dotnet test${target} --no-restore -nologo`, source: src, env, stack: "dotnet" });
+    if (existsSync(join(abs, ".editorconfig"))) c.add({ kind: "lint", command: `dotnet format${target} --verify-no-changes --no-restore`, source: src, env, stack: "dotnet" });
+    return "dotnet";
+  }
   return undefined;
+}
+
+/**
+ * .NET entry point: a solution file at the project dir (preferred), else the only project file.
+ * Test projects are recognised by the test SDK reference or a *Tests project name.
+ */
+function dotnetEntry(c: Ctx, abs: string): { entry: string; single: boolean; hasTests: boolean } | undefined {
+  const own = c.files.filter((f) => (c.dir ? f.startsWith(`${c.dir}/`) : true)).map((f) => (c.dir ? f.slice(c.dir.length + 1) : f));
+  const slns = own.filter((f) => !f.includes("/") && /\.slnx?$/i.test(f));
+  const projs = own.filter((f) => /\.(cs|fs|vb)proj$/i.test(f));
+  // Without a solution here, only project files directly in this dir count (nested ones are their own projects).
+  if (!slns.length && !projs.some((p) => !p.includes("/"))) return undefined;
+  const hasTests = projs.some((p) => /tests?\.(cs|fs|vb)proj$/i.test(p) || /Microsoft\.NET\.Test\.Sdk/.test(safeRead(join(abs, p))));
+  if (slns.length) return { entry: slns[0]!, single: slns.length === 1 && !own.some((f) => !f.includes("/") && /\.(cs|fs|vb)proj$/i.test(f)), hasTests };
+  const top = projs.filter((p) => !p.includes("/"));
+  if (top.length === 1) return { entry: top[0]!, single: true, hasTests };
+  // Several projects without a solution: build the first non-test one; tests run per test project.
+  return { entry: projs.find((p) => !/tests?\.(cs|fs|vb)proj$/i.test(p)) ?? projs[0]!, single: false, hasTests };
+}
+
+function safeRead(p: string): string {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 function makeTargets(ws: string, add: Ctx["add"]) {

@@ -13,13 +13,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { ConfigError, loadConfig, readEnvFile, writePiAgentDir } from "@factory/config";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
-import { runTask } from "@factory/orchestrator";
+import { findRunDir, runTask, taskWithAnswers, type RunMeta, type RunResult } from "@factory/orchestrator";
 import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
 import { cmdApprove, cmdArchive, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
 import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
+import { cmdLessons } from "./lessons-cli.ts";
 import { RunManager } from "../../server/src/manager.ts";
 import { startServer } from "../../server/src/server.ts";
 
@@ -38,6 +39,7 @@ const USAGE = `Usage:
     factory serve [--port 4317]                          start the web UI on http://127.0.0.1:<port>
 
   After a run
+    factory answer <run> <Q-id>=<option-id|text> ...     answer a run's questions; starts the follow-up run
     factory runs [--archived]                            list runs (or the archive)
     factory archive <run> / factory unarchive <run>      hide a run from the list / restore it (data is kept)
     factory commits <run>                                show the commit plan
@@ -49,6 +51,10 @@ const USAGE = `Usage:
   Evaluation
     factory eval [--task <id,...>] [--context p1|p2] [--review off] [--check-oracles] [--retrieval]
     factory models:qualify [--trials <n>] [--probe <id,...>] [--delay <s>]
+
+  Learning
+    factory lessons [--repo <url|path>]                  what the factory learned about each repository
+    factory lessons forget <lesson-id>                   delete a lesson
 
   Security
     factory sandbox                                      where repository scripts run, and why
@@ -137,6 +143,36 @@ async function main(argv: string[]): Promise<number> {
       console.log(renderResult(result));
       return result.status === "committed" || result.status === "awaiting_approval" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
     }
+    case "answer": {
+      const runDir = findRunDir(config.homeDir, positionals[1] ?? "");
+      const meta = JSON.parse(readFileSync(join(runDir, "meta.json"), "utf8")) as RunMeta;
+      const summary = JSON.parse(readFileSync(join(runDir, "artifacts", "run_summary.json"), "utf8")) as RunResult;
+      const questions = summary.questions ?? [];
+      if (summary.status !== "needs_input" || !questions.length) throw new Error(`Run ${meta.runId} is not waiting for answers (status ${summary.status})`);
+      const answers = Object.fromEntries(positionals.slice(2).map((p) => [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)]));
+      if (!positionals.slice(2).length) {
+        for (const q of questions) {
+          console.log(`${q.id}: ${q.question}\n${q.context}\n${q.options.map((o) => `   ${o.id}: ${o.label} (${o.tradeoffs})`).join("\n")}\n`);
+        }
+        console.log(`Answer with: factory answer ${meta.runId} ${questions.map((q) => `${q.id}=<option>`).join(" ")}`);
+        return 2;
+      }
+      const rt = await createFactoryPiRuntime(config);
+      const result = await runTask({
+        source: meta.source,
+        task: taskWithAnswers(meta.task, questions, answers),
+        rt,
+        rateLimit,
+        parentRunId: meta.runId,
+        ...(meta.trusted ? { trusted: true } : {}),
+        onEvent: (e) => {
+          const line = renderEvent(e);
+          if (line) console.log(line);
+        },
+      });
+      console.log(renderResult(result));
+      return result.status === "committed" || result.status === "awaiting_approval" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
+    }
     case "serve": {
       const rt = await createFactoryPiRuntime(config);
       const manager = new RunManager(rt, { maxConcurrent: Number(process.env.FACTORY_MAX_CONCURRENT_RUNS ?? 2), runDefaults: { rateLimit } });
@@ -166,6 +202,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdAudit(config, positionals[1], Number(values.limit));
     case "sandbox":
       return cmdSandbox(config);
+    case "lessons":
+      return cmdLessons(config, positionals.slice(1), values.repo);
     case "eval": {
       const ids = values.task?.split(",").map((s) => s.trim()).filter(Boolean);
       const tasks = loadTasks(EVAL_ROOT, ids);

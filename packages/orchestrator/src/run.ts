@@ -24,16 +24,21 @@ import {
   triageSpec,
   type ExplorationResult,
 } from "@factory/agents";
-import { cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
+import { changedBetween, cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import { checkDiffHygiene, compareToBaseline, passed, runCommand, type CommandResult } from "@factory/validation";
 import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.ts";
 import { audit } from "./audit.ts";
 import { credentialFor } from "./credentials.ts";
+import { LessonStore } from "./lessons.ts";
+import { learnFromRun } from "./learn.ts";
+import { bootstrapEmptyRepo, type BootstrapOutcome } from "./bootstrap.ts";
+import { milestoneGate, runMilestones, type MilestonesResult } from "./milestones.ts";
+import type { RunContext } from "./context.ts";
 import { createRunContext, RunCancelled } from "./context.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
-import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunMeta, type RunOptions, type RunResult, type RunStatus, type Stage } from "./types.ts";
+import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunMeta, type RunOptions, type RunResult, type RunStatus, type Stage, type UnitOutcome } from "./types.ts";
 import { executeUnits } from "./units.ts";
 import { approveCommits, prepareCommitPlan } from "./commits.ts";
 import { saveRunState, type RunState } from "./state.ts";
@@ -46,6 +51,10 @@ export * from "./archive.ts";
 export * from "./sandboxing.ts";
 export * from "./audit.ts";
 export * from "./credentials.ts";
+export * from "./lessons.ts";
+export * from "./learn.ts";
+export * from "./scaffold.ts";
+export * from "./milestones.ts";
 export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";
@@ -53,11 +62,27 @@ export * from "./push.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
 
 export async function runTask(opts: RunOptions): Promise<RunResult> {
-  const started = Date.now();
   const runId = opts.runId ?? newRunId();
   const runDir = join(opts.rt.config.homeDir, "runs", runId);
   for (const d of ["artifacts", "logs", "pi-sessions"]) mkdirSync(join(runDir, d), { recursive: true });
   const ctx = createRunContext({ opts, runId, runDir, identity: opts.identity ?? DEFAULT_IDENTITY });
+  const result = await runPipeline(ctx);
+  // ── LEARN ── (after every run that got far enough to measure anything; never changes the outcome)
+  if (ctx.lessons && result.status !== "cancelled" && !opts.signal?.aborted) {
+    try {
+      result.learning = await learnFromRun(ctx, result, ctx.lessons);
+      ctx.save("lessons.json", result.learning);
+      ctx.save("run_summary.json", { ...result, brief: undefined, plan: undefined });
+    } catch (err) {
+      ctx.emit({ type: "warn", message: `learning step failed (the run result is unaffected): ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+  return result;
+}
+
+async function runPipeline(ctx: RunContext): Promise<RunResult> {
+  const { opts, runId, runDir } = ctx;
+  const started = Date.now();
   const { ws, emit, save } = ctx;
   const secrets = opts.rt.knownSecrets;
 
@@ -99,13 +124,26 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     await cloneRepo(opts.source, ws, cloneAuth);
     const gitState = await inspectRepo(ws);
     save("git_state.json", gitState);
-    if (gitState.empty || !gitState.headSha) return fail("prepare", "The repository is empty. New-project bootstrapping arrives in Phase 7.");
     if (gitState.hasSubmodules) emit({ type: "warn", message: "Repository has submodules; they were not cloned and will not be modified." });
     if (gitState.usesLfs) emit({ type: "warn", message: "Repository uses Git LFS; large files may be pointers only." });
     result.defaultBranch = gitState.defaultBranch ?? undefined;
-    result.baseSha = gitState.headSha;
-    ctx.baseSha = gitState.headSha;
-    emit({ type: "stage", stage: "prepare", status: "done", detail: `default branch ${gitState.defaultBranch} @ ${gitState.headSha.slice(0, 8)}` });
+    let baseSha: string;
+    let boot: Extract<BootstrapOutcome, { kind: "ready" }> | undefined;
+    if (gitState.empty || !gitState.headSha) {
+      emit({ type: "stage", stage: "prepare", status: "done", detail: "empty repository" });
+      // ── BOOTSTRAP (empty repository) ──────────────────────────────────────
+      const b = await bootstrapEmptyRepo(ctx, gitState.defaultBranch);
+      if (b.kind === "failed") return fail("bootstrap", b.error);
+      if (b.kind === "needs_input") return finish("needs_input", { questions: [b.question] });
+      boot = b;
+      baseSha = b.rootSha;
+      result.branch = b.branch;
+    } else {
+      baseSha = gitState.headSha;
+      emit({ type: "stage", stage: "prepare", status: "done", detail: `default branch ${gitState.defaultBranch} @ ${gitState.headSha.slice(0, 8)}` });
+    }
+    result.baseSha = baseSha;
+    ctx.baseSha = baseSha;
 
     // ── ANALYZE ──────────────────────────────────────────────────────────────
     emit({ type: "stage", stage: "analyze", status: "start" });
@@ -127,6 +165,11 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     if (installs.length) profile = analyzeRepo(ws, analyzeOpts); // installs may generate files that change discovery
     save("repo_profile.json", profile);
     ctx.profile = profile;
+    if (opts.learn !== "off") {
+      ctx.lessons = new LessonStore(opts.rt.config.homeDir, opts.source, [...new Set(profile.projects.map((p) => p.stack))]);
+      const known = ctx.lessons.all().length;
+      if (known) emit({ type: "info", message: `${known} lesson(s) known from earlier runs on this repository` });
+    }
     ctx.checks = profile.commands.filter((c) => c.kind !== "install");
     if (ctx.checks.length === 0) emit({ type: "warn", message: "No build/lint/test commands discovered: the change cannot be validated automatically." });
     ctx.baseline = await ctx.check("baseline");
@@ -135,6 +178,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       const cmd = ctx.checks.find((c) => c.id === failed.id);
       if (!cmd) continue;
       const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `baseline-retry-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`), knownSecrets: secrets, ...ctx.exec });
+      if (passed(retry)) ctx.flakyChecks.add(cmd.id);
       emit({ type: "check", label: "baseline-retry", result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
       if (passed(retry)) {
         ctx.baseline.results = ctx.baseline.results.map((r) => (r.id === cmd.id ? retry : r));
@@ -142,7 +186,19 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       }
     }
     save("baseline.json", ctx.baseline);
-    await ctx.recordTooling();
+    // A new project's scaffold must pass its own checks before any task work: it IS the baseline.
+    let scaffoldOutcome: UnitOutcome | undefined;
+    if (boot) {
+      const broken = ctx.baseline.results.filter((r) => !passed(r)).map((r) => r.id);
+      if (ctx.checks.length === 0) return fail("bootstrap", `The ${boot.template.id} scaffold has no checks to run; cannot validate the new project.`);
+      if (broken.length) return fail("bootstrap", `The ${boot.template.id} scaffold does not pass its own checks (${broken.join(", ")}); see logs/baseline-*.log. Is the toolchain (${boot.template.stack}) installed?`);
+      // Everything present now (scaffold, lockfiles from installs) is the project's starting point.
+      const snap = await snapshotWorkspace(ws, runId, "U0", baseSha, ctx.identity);
+      scaffoldOutcome = { unitId: "U0", title: `Scaffold ${boot.template.label}`, status: "done", attempts: 1, snapshot: snap.ref, files: await changedBetween(ws, baseSha, snap.commit), outOfScope: [] };
+      emit({ type: "info", message: `scaffold passes its checks (${ctx.checks.map((c) => c.id).join(", ")}); recorded as U0 (${scaffoldOutcome.files.length} files)` });
+    } else {
+      await ctx.recordTooling();
+    }
     // A check that fails BEFORE any change cannot tell us whether the change broke it: say so loudly.
     const baselineFailures = ctx.baseline.results.filter((r) => !passed(r)).map((r) => r.id);
     if (baselineFailures.length) {
@@ -179,11 +235,15 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     }
     emit({ type: "stage", stage: "triage", status: "done", detail: `${brief.taskType}, tier ${brief.tier}: ${brief.summary}` });
 
-    // ── BRANCH ───────────────────────────────────────────────────────────────
-    emit({ type: "stage", stage: "branch", status: "start" });
-    const branch = await createWorkingBranch(ws, factoryBranchName(brief.taskType, brief.summary, runId), gitState.defaultBranch);
-    result.branch = branch;
-    emit({ type: "stage", stage: "branch", status: "done", detail: branch });
+    // ── BRANCH ── (a bootstrapped project already has its branch, starting at the empty root commit)
+    let branch: string;
+    if (boot) branch = boot.branch;
+    else {
+      emit({ type: "stage", stage: "branch", status: "start" });
+      branch = await createWorkingBranch(ws, factoryBranchName(brief.taskType, brief.summary, runId), gitState.defaultBranch);
+      result.branch = branch;
+      emit({ type: "stage", stage: "branch", status: "done", detail: branch });
+    }
 
     // ── EXPLORE (only when the source does not fit the context budget) ───────
     const query = `${opts.task}\n${brief.summary}\n${brief.requirements.map((r) => r.text).join("\n")}`;
@@ -238,7 +298,17 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     if (tier !== brief.tier) emit({ type: "info", message: `tier raised from ${brief.tier} to ${tier}: ${floor.reasons.join("; ")}` });
 
     let plan: Plan;
-    if (tier === "S") {
+    let milestoneRun: MilestonesResult | undefined;
+    const contextFor = (q: string) => `${ctx.lessonsFor(q)}${p1Context ? renderContext(p1Context) : renderContextPack(q === query ? pack : buildContextPack(ws, rk, { query: q, budgetChars: budget, targets: explorerTargets, related: explorerRelated }))}`;
+    if (tier === "XL") {
+      // ── MILESTONES (tier XL): plan approval is mandatory ──────────────────
+      const gate = await milestoneGate(ctx, { brief, context: contextFor(query) });
+      if (gate.kind === "failed") return fail("plan", gate.error);
+      if (gate.kind === "declined") return finish("no_changes", { error: "The milestone plan was not approved; nothing was changed. Retry with guidance to get a different plan." });
+      if (gate.kind === "ask") return finish("needs_input", { questions: [gate.question] });
+      milestoneRun = await runMilestones(ctx, { task: opts.task, brief, milestones: gate.plan, contextFor, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), ...(scaffoldOutcome ? { start: scaffoldOutcome } : {}) });
+      plan = milestoneRun.plan;
+    } else if (tier === "S") {
       const guessTargets = explorerTargets.length ? explorerTargets : pack.files.filter((f) => f.origin !== "target" && !isTestFile(f.path)).slice(0, 2).map((f) => f.path);
       plan = singleUnitPlan(brief, guessTargets);
       emit({ type: "info", message: "tier S: single work unit, no planning call" });
@@ -246,7 +316,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       emit({ type: "stage", stage: "plan", status: "start", detail: `tier ${tier}` });
       const planOut = await ctx.agent(
         plannerSpec(ws, brief, tier),
-        renderPlanPrompt({ task: opts.task, brief, tier, context: p1Context ? renderContext(p1Context) : renderContextPack(pack), ...(explorerNotes ? { explorerNotes } : {}) }),
+        renderPlanPrompt({ task: opts.task, brief, tier, context: contextFor(query), ...(explorerNotes ? { explorerNotes } : {}) }),
       );
       if (!planOut.ok) return fail("plan", `Planner produced no valid plan (${planOut.reason}${planOut.error ? `: ${planOut.error}` : ""})`);
       plan = planOut.value;
@@ -256,7 +326,9 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     save("plan.json", { tier, floorReasons: floor.reasons, plan });
 
     // ── UNITS ────────────────────────────────────────────────────────────────
-    const units = await executeUnits(ctx, { task: opts.task, brief, plan, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}) });
+    const units = milestoneRun
+      ? milestoneRun.units
+      : await executeUnits(ctx, { task: opts.task, brief, plan, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), ...(scaffoldOutcome ? { start: scaffoldOutcome } : {}) });
     result.units = units.outcomes;
     if (units.verdict) result.validation = units.verdict;
     if (!units.ok) {
@@ -267,8 +339,13 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     let head = units.head;
     if (units.outcomes.every((u) => u.status === "empty")) return finish("no_changes", { error: "No unit made any change." });
 
-    // ── REVIEW ⇄ CORRECT ─────────────────────────────────────────────────────
-    if (opts.review !== "off") {
+    // ── REVIEW ⇄ CORRECT ── (milestones were already reviewed one by one)
+    if (milestoneRun) {
+      if (opts.review !== "off") {
+        result.review = milestoneRun.review;
+        save("review_summary.json", milestoneRun.review);
+      }
+    } else if (opts.review !== "off") {
       const newFiles = plan.units.flatMap((u) => u.newFiles);
       // Size review by the change actually made, not the predicted tier: one unit touching at most two
       // source files gets the single combined pass.
@@ -339,7 +416,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       runDir,
       workspaceDir: ws,
       branch,
-      baseSha: gitState.headSha,
+      baseSha,
       defaultBranch: gitState.defaultBranch,
       remote: { name: "origin", url: await remoteUrl(ws) },
       identity: ctx.identity,
@@ -366,7 +443,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     const approved = await approveCommits(state);
     if (gitState.defaultBranch) {
       const after = await revParse(ws, `refs/heads/${gitState.defaultBranch}`);
-      if (after && after !== gitState.headSha) return fail("commit", `Default branch ${gitState.defaultBranch} moved during the run (${after}); aborting.`);
+      if (after && after !== baseSha) return fail("commit", `Default branch ${gitState.defaultBranch} moved during the run (${after}); aborting.`);
     }
     const last = approved.shas.at(-1)!;
     const message = (await git(ws, ["log", "-1", "--format=%B", last])).stdout;

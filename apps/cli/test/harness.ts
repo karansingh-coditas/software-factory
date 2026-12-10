@@ -30,7 +30,7 @@ export const BRIEF = {
 export const FIX_EDIT = { path: "src/strings.js", edits: [{ oldText: '.replace(/^-/, "");', newText: '.replace(/^-+|-+$/g, "");' }] };
 
 export interface Conversation {
-  role: "triage" | "explorer" | "planner" | "analyst" | "reviewer" | "composer" | "implementer";
+  role: "triage" | "explorer" | "planner" | "analyst" | "reviewer" | "composer" | "curator" | "architect" | "implementer";
   /** Review pass for reviewers ("combined", "requirements", ...). */
   pass?: string;
   toolResults: string[];
@@ -52,6 +52,8 @@ export function parse(req: RecordedRequest): Conversation {
     : system.includes("Failure Analyst") ? "analyst"
     : reviewer ? "reviewer"
     : system.includes("You write git commit messages") ? "composer"
+    : system.includes("You maintain a short list of lessons") ? "curator"
+    : system.includes("You are the Architect agent") ? "architect"
     : "implementer";
   return { role, ...(reviewer ? { pass: reviewer[1] === "code" ? "combined" : reviewer[1] } : {}), toolResults, lastUser: users.at(-1) ?? "", req };
 }
@@ -89,7 +91,7 @@ export async function closeMock() {
 export type Script = (c: Conversation) => MockTurn | undefined;
 export function withDefaults(script: Script, custom: readonly Conversation["role"][] = []) {
   return (c: Conversation): MockTurn => {
-    const defaulted = (c.role === "reviewer" || c.role === "analyst" || c.role === "composer") && !custom.includes(c.role);
+    const defaulted = (c.role === "reviewer" || c.role === "analyst" || c.role === "composer" || c.role === "curator") && !custom.includes(c.role);
     const turn = defaulted ? undefined : script(c);
     if (turn) return turn;
     if (c.role === "reviewer") return cleanReview(c);
@@ -101,6 +103,7 @@ export function withDefaults(script: Script, custom: readonly Conversation["role
       const ids = [...c.lastUser.matchAll(/^### (C\d+)$/gm)].map((m) => m[1]!);
       return submit({ messages: ids.map((id) => ({ id, subject: `feat: change ${id.toLowerCase()}`, body: `Body of ${id}.` })) });
     }
+    if (c.role === "curator") return submit({ updates: [] });
     throw new Error(`unscripted ${c.role} turn`);
   };
 }
@@ -111,7 +114,7 @@ export async function setup(script: Script, fixture = "node-strings", custom: re
   const home = mkdtempSync(join(tmpdir(), "sf-run-"));
   const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: harness.mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0", FACTORY_SANDBOX: "host", ...extraEnv }));
   const source = await materializeFixture(EVAL_ROOT, fixture);
-  const mainBefore = (await git(source, ["rev-parse", "main"])).stdout.trim();
+  const mainBefore = (await git(source, ["rev-parse", "--verify", "-q", "main"], { allowFailure: true })).stdout.trim();
   const events: RunEvent[] = [];
   return { rt, source, mainBefore, events, onEvent: (e: RunEvent) => events.push(e) };
 }

@@ -33,6 +33,7 @@ export function StatusPill({ status, stage }: { status: string; stage?: string |
 export const STAGES = [
   { id: "prepare", label: "Clone" },
   { id: "analyze", label: "Analyze" },
+  { id: "bootstrap", label: "New project" },
   { id: "triage", label: "Triage" },
   { id: "branch", label: "Branch" },
   { id: "explore", label: "Explore" },
@@ -44,9 +45,10 @@ export const STAGES = [
   { id: "correct", label: "Correct" },
   { id: "hygiene", label: "Hygiene" },
   { id: "commit", label: "Commit plan" },
+  { id: "learn", label: "Learn" },
 ] as const;
 
-const OPTIONAL = new Set(["explore", "plan", "analyze_failure", "correct"]);
+const OPTIONAL = new Set(["bootstrap", "explore", "plan", "analyze_failure", "correct", "learn"]);
 
 export function Timeline({ events, finished }: { events: StreamEvent[]; finished: boolean }) {
   const steps = useMemo(() => {

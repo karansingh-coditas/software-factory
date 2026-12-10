@@ -6,7 +6,7 @@ import type { HygieneFinding, ValidationVerdict } from "@factory/validation";
 
 export type Stage =
   | "prepare" | "analyze" | "triage" | "branch" | "explore" | "plan"
-  | "implement" | "validate" | "analyze_failure" | "review" | "correct" | "hygiene" | "commit";
+  | "bootstrap" | "implement" | "validate" | "analyze_failure" | "review" | "correct" | "hygiene" | "commit" | "learn";
 
 export type RunEvent =
   | { type: "stage"; stage: Stage; status: "start" | "done" | "failed"; detail?: string }
@@ -78,6 +78,8 @@ export interface RunResult {
   baselineFailures?: string[];
   /** Where the repository's scripts ran: "container" (isolated) or "host" (not isolated). */
   sandbox?: "container" | "host";
+  /** Lessons used during the run and learned from it. */
+  learning?: import("./learn.ts").LearningSummary;
   hygiene?: HygieneFinding[];
   questions?: TaskBrief["questions"];
   error?: string;
@@ -126,6 +128,11 @@ export interface RunOptions {
   trusted?: boolean;
   /** Who started the run, for the audit log (default: OS user via CLI). */
   actor?: string;
+  /**
+   * Learning from runs: "auto" (default) records measured facts and asks the Curator after runs that
+   * struggled; "observe" records measured facts only; "off" neither reads nor writes lessons.
+   */
+  learn?: "auto" | "observe" | "off";
   /** Test hook: force a container engine (or null for none) instead of detecting one. */
   containerEngine?: "docker" | "podman" | null;
   onEvent?: (e: RunEvent) => void;

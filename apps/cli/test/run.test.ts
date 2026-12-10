@@ -392,6 +392,57 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     expect(committed).toEqual(["src/mul.js", "test/flaky.test.js"]);
   });
 
+  it("learns from a run that struggled and reuses the lesson in the next run on the same repository", async () => {
+    const LESSON = "Slug helpers in src/strings.js must trim hyphens at both ends; tests check trailing hyphens too.";
+    let triageCalls = 0;
+    let curatorDigest = "";
+    const s = await setup(
+      (c) => {
+        if (c.role === "triage") {
+          triageCalls++;
+          return submit(BRIEF);
+        }
+        if (c.role === "curator") {
+          curatorDigest = c.lastUser;
+          return submit({ updates: [{ action: "add", kind: "pitfall", scope: "project", triggers: ["slug", "strings.js"], text: LESSON, confidence: "medium" }] });
+        }
+        if (triageCalls === 1) {
+          // Run 1: the first attempt breaks another helper; the fix attempt repairs it (a struggle worth learning from).
+          if (/passed before/.test(c.lastUser)) {
+            if (c.toolResults.length === 0) {
+              return { toolCalls: [{ name: "edit", args: { path: "src/strings.js", edits: [{ oldText: "return str.toLowerCase();", newText: "return str[0].toUpperCase() + str.slice(1);" }] } }] };
+            }
+            return unit(["src/strings.js"]);
+          }
+          if (c.toolResults.length === 0) return { toolCalls: [{ name: "edit", args: FIX_EDIT }] };
+          if (c.toolResults.length === 1) {
+            return { toolCalls: [{ name: "edit", args: { path: "src/strings.js", edits: [{ oldText: "return str[0].toUpperCase() + str.slice(1);", newText: "return str.toLowerCase();" }] } }] };
+          }
+          return unit(["src/strings.js"]);
+        }
+        return goodImplementer(c);
+      },
+      "node-strings",
+      ["curator"],
+    );
+    const r1 = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+    expect(r1.status, r1.error).toBe("committed");
+    expect(r1.units?.[0]?.attempts).toBe(2);
+    expect(curatorDigest).toMatch(/after 2 attempt\(s\)/); // the curator saw the struggle
+    expect(r1.learning?.curator?.added).toHaveLength(1);
+    const lessonId = r1.learning!.curator!.added[0]!;
+
+    // Run 2 on the same repository: the lesson reaches the implementer, and is recorded as used.
+    const before = harness.mock!.requests.length;
+    const r2 = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt });
+    expect(r2.status, r2.error).toBe("committed");
+    const implementerPrompts = harness.mock!.requests.slice(before).map((q) => parse(q)).filter((c) => c.role === "implementer").map((c) => c.lastUser);
+    expect(implementerPrompts.some((p) => p.includes(LESSON) && p.includes("Lessons from earlier runs"))).toBe(true);
+    expect(r2.learning?.used).toContain(lessonId);
+    expect(r2.learning?.skippedCurator).toMatch(/smoothly/); // a clean run does not call the curator
+    expect(readFileSync(join(r2.runDir, "artifacts", "lessons.json"), "utf8")).toContain(lessonId);
+  });
+
   it("refuses to commit a diff that contains a credential", async () => {
     const s = await setup((c) => {
       if (c.role === "triage") return submit(BRIEF);

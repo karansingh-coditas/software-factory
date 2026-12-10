@@ -113,6 +113,11 @@ export function renderResult(r: RunResult): string {
   }
   lines.push(`   workspace: ${r.workspaceDir}`);
   lines.push(`   run log:   ${r.runDir}`);
+  if (r.learning) {
+    const l = r.learning;
+    const learned = l.curator ? `${l.curator.added.length} new, ${l.curator.confirmed.length} confirmed` : "none new";
+    lines.push(`   lessons:   ${l.used.length} used from earlier runs; ${learned}${l.observed.added ? `; ${l.observed.added} measured fact(s) recorded` : ""}   (factory lessons)`);
+  }
   lines.push(`   usage:     ${r.usage.agentCalls} agent calls, ${r.usage.inputTokens} in / ${r.usage.outputTokens} out tokens, ${(r.durationMs / 1000).toFixed(0)}s`);
   return lines.join("\n");
 }

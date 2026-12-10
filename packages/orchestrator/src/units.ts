@@ -18,7 +18,7 @@ import {
   renderUnitPrompt,
   selectContext,
 } from "@factory/agents";
-import { changedBetween, diffBetween, git, restoreWorkspace, snapshotWorkspace, type Snapshot } from "@factory/git";
+import { changedBetween, diffBetween, git, restoreWorkspace, revParse, snapshotWorkspace, type Snapshot } from "@factory/git";
 import { compareToBaseline, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
 import type { RunContext } from "./context.ts";
 import { contextBudgetChars, type UnitOutcome } from "./types.ts";
@@ -37,7 +37,10 @@ function failingResults(run: CheckRun, verdict: ValidationVerdict): CommandResul
   return run.results.filter((r) => verdict.newFailures.some((f) => f.id === r.id));
 }
 
-export async function executeUnits(ctx: RunContext, args: { task: string; brief: TaskBrief; plan: Plan; explorerRelated: string[]; explorerNotes?: string }): Promise<UnitsResult> {
+export async function executeUnits(
+  ctx: RunContext,
+  args: { task: string; brief: TaskBrief; plan: Plan; explorerRelated: string[]; explorerNotes?: string; /** A unit already done before planning (a new project's scaffold, U0). */ start?: UnitOutcome },
+): Promise<UnitsResult> {
   const { ws, rk, profile, checks = [], baseline } = ctx;
   if (!rk || !profile || !baseline || !ctx.baseSha) throw new Error("executeUnits called before analysis");
   const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
@@ -53,9 +56,9 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });
 
-  const outcomes: UnitOutcome[] = [];
+  const outcomes: UnitOutcome[] = args.start ? [args.start] : [];
   const done: { unit: WorkUnit; summary: string }[] = [];
-  let head = ctx.baseSha;
+  let head = args.start?.snapshot ? (await revParse(ws, args.start.snapshot))! : ctx.baseSha;
   let verdict: ValidationVerdict | undefined;
   let lastRun: CheckRun | undefined;
   const p1 = ctx.opts.contextStrategy === "p1";
@@ -74,7 +77,8 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
       contextText = renderContextPack(pack);
     }
 
-    let prompt = renderUnitPrompt({ task: args.task, brief: args.brief, plan: args.plan, unit, done, context: contextText, checkKinds, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) });
+    const lessonText = ctx.lessonsFor(`${query}\n${[...unit.targetFiles, ...unit.newFiles].join("\n")}`);
+    let prompt = renderUnitPrompt({ task: args.task, brief: args.brief, plan: args.plan, unit, done, context: `${lessonText}${contextText}`, checkKinds, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) });
     let attempts = 0;
     let unitResult: UnitResult | undefined;
     let ok = false;
@@ -124,6 +128,7 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
       prompt = tasks
         ? renderFixTasksPrompt({ unit, tasks, failures, attempt: attempt + 1, checkKinds })
         : renderFixPrompt({ brief: args.brief, failures, attempt: attempt + 1, files: [...unit.targetFiles, ...unit.newFiles] });
+      if (lessonText) prompt = `${prompt}\n\n${lessonText}`;
     }
 
     if (!ok) {

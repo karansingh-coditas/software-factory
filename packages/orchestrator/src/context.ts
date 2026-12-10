@@ -16,6 +16,7 @@ import { git } from "@factory/git";
 import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type Sandbox, type ValidationVerdict } from "@factory/validation";
 import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, Stage } from "./types.ts";
+import { renderLessons, type LessonStore } from "./lessons.ts";
 
 export interface RunContext {
   opts: RunOptions;
@@ -47,6 +48,16 @@ export interface RunContext {
   validate(label: string, opts?: { scope?: "all" | "changed" }): Promise<{ run: CheckRun; verdict: ValidationVerdict; flaky: string[] }>;
   /** True once any scoped check run skipped a project (a full final validation is then required). */
   partialValidation: boolean;
+  /** Checks that failed and then passed on an identical re-run during this run. */
+  flakyChecks: Set<string>;
+  /** Tool calls the guard refused during this run. */
+  guardBlocks: number;
+  /** Lessons from earlier runs on this repository (absent when learning is off). */
+  lessons?: LessonStore;
+  /** Ids of lessons shown to agents during this run. */
+  lessonsUsed: Set<string>;
+  /** Prompt section with the lessons relevant to `query` ("" when none); records them as used. */
+  lessonsFor(query: string): string;
   /** Files changed by installs/checks before any agent ran (e.g. a tracked *.egg-info): not part of the change. */
   toolingPaths: string[];
   /** Record files the tooling changed during install + baseline. Call before any agent runs. */
@@ -110,7 +121,10 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         spec,
         { prompt, workspaceDir: ws, sessionDir: sessions, ...(customTools ? { customTools } : {}), ...(opts.signal ? { signal: opts.signal } : {}) },
         {
-          onEvent: (event: AgentEvent) => ctx.emit({ type: "agent", event }),
+          onEvent: (event: AgentEvent) => {
+            if (event.type === "guard" && event.event.kind === "blocked") ctx.guardBlocks++;
+            ctx.emit({ type: "agent", event });
+          },
           onRetry: (e) => ctx.emit({ type: "rate_limited", role: e.role, waitMs: e.waitMs, attempt: e.attempt }),
           ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
         },
@@ -121,6 +135,15 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       return out;
     },
     partialValidation: false,
+    flakyChecks: new Set(),
+    guardBlocks: 0,
+    lessonsUsed: new Set(),
+    lessonsFor(query) {
+      if (!ctx.lessons) return "";
+      const selected = ctx.lessons.select(query);
+      for (const l of selected) ctx.lessonsUsed.add(l.id);
+      return renderLessons(selected);
+    },
     async check(label, checkOpts) {
       let selected = ctx.checks ?? [];
       if (checkOpts?.scope === "changed" && selected.some((c) => c.cwd)) {
@@ -151,6 +174,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
         if (passed(retry)) {
           flaky.push(cmd.id);
+          ctx.flakyChecks.add(cmd.id);
           run.results = run.results.map((r) => (r.id === cmd.id ? retry : r));
           ctx.emit({ type: "warn", message: `${cmd.id} failed once and passed on an identical re-run: probably a flaky test, not caused by the change (first run: logs/${label}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log)` });
         }

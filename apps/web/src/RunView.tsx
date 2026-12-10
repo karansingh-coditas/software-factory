@@ -167,7 +167,7 @@ function QuestionsCard({ detail, onNavigate }: { detail: RunDetail; onNavigate: 
       {questions.map((q) => (
         <div className="question" key={q.id}>
           <div style={{ fontWeight: 600 }}>{q.question}{q.blocking ? "" : <span className="hint"> (optional)</span>}</div>
-          <div className="hint" style={{ margin: "4px 0 8px" }}>{q.context}</div>
+          <div className="hint" style={{ margin: "4px 0 8px", whiteSpace: "pre-wrap" }}>{q.context}</div>
           {q.options.map((o) => (
             <label className="option" key={o.id}>
               <input type="radio" name={q.id} checked={answers[q.id] === o.id} onChange={() => setAnswers({ ...answers, [q.id]: o.id })} />

@@ -15,7 +15,7 @@ const WASM_DIR = join(dirname(require.resolve("@vscode/tree-sitter-wasm")), "/")
 /** Bump when extraction logic changes, to invalidate cached entries. */
 const INDEX_VERSION = 4;
 
-export type Lang = "javascript" | "typescript" | "tsx" | "python" | "go" | "rust" | "java";
+export type Lang = "javascript" | "typescript" | "tsx" | "python" | "go" | "rust" | "java" | "csharp";
 export type DefKind = "function" | "class" | "method" | "interface" | "type" | "enum" | "variable";
 
 export interface SymbolDef {
@@ -44,7 +44,7 @@ export interface FileSymbols {
 const LANG_BY_EXT: Record<string, Lang> = {
   ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
   ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "tsx",
-  ".py": "python", ".go": "go", ".rs": "rust", ".java": "java",
+  ".py": "python", ".go": "go", ".rs": "rust", ".java": "java", ".cs": "csharp",
 };
 
 export const langOf = (path: string): Lang | undefined => LANG_BY_EXT[extname(path).toLowerCase()];
@@ -122,6 +122,19 @@ const QUERIES: Record<Lang, { defs: string; imports: string; refs: string }> = {
     imports: "(import_declaration (scoped_identifier) @source)",
     refs: "(identifier) @ref (type_identifier) @ref",
   },
+  csharp: {
+    defs: `
+(class_declaration name: (identifier) @name) @def.class
+(struct_declaration name: (identifier) @name) @def.class
+(record_declaration name: (identifier) @name) @def.class
+(interface_declaration name: (identifier) @name) @def.interface
+(enum_declaration name: (identifier) @name) @def.enum
+(method_declaration name: (identifier) @name) @def.method
+(constructor_declaration name: (identifier) @name) @def.method
+(property_declaration name: (identifier) @name) @def.variable`,
+    imports: "(using_directive (qualified_name) @source) (using_directive (identifier) @source)",
+    refs: "(identifier) @ref",
+  },
 };
 QUERIES.tsx = QUERIES.typescript;
 
@@ -149,7 +162,7 @@ let initPromise: Promise<void> | undefined;
 const loaded = new Map<Lang, Promise<LoadedLang>>();
 
 function wasmFile(lang: Lang) {
-  return join(WASM_DIR, `tree-sitter-${lang}.wasm`);
+  return join(WASM_DIR, `tree-sitter-${lang === "csharp" ? "c-sharp" : lang}.wasm`);
 }
 
 async function loadLang(lang: Lang): Promise<LoadedLang> {
@@ -239,7 +252,7 @@ export function extractSymbols(path: string, source: string, lang: Lang, L: Load
       if (ctx.className) continue;
     }
     if (lang === "python" && kind === "function" && ctx.className) kind = "method";
-    if (lang === "go" || lang === "rust" || lang === "java") ctx.exported = /^[A-Z]/.test(nameCap.node.text) || /\bpub\b|\bpublic\b/.test(node.text.slice(0, 80));
+    if (lang === "go" || lang === "rust" || lang === "java" || lang === "csharp") ctx.exported = /^[A-Z]/.test(nameCap.node.text) || /\bpub\b|\bpublic\b/.test(node.text.slice(0, 80));
     if (lang === "python") ctx.exported = !nameCap.node.text.startsWith("_");
     const startRow = node.startPosition.row;
     defs.push({

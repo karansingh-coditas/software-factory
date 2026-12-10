@@ -82,6 +82,8 @@ function script(c: Conversation): MockTurn {
       const subjects: Record<string, string> = { C1: "feat(util): add pct and pad format helpers", C2: "feat(util): add initials text helper" };
       return submit({ messages: ids.map((id) => ({ id, subject: subjects[id] ?? `feat(util): change ${id}`, body: "Small, dependency-free helpers used by the discount and customer views." })) });
     }
+    case "curator":
+      return submit({ updates: c.lastUser.includes("pct()") ? [{ action: "add", kind: "convention", scope: "project", triggers: ["pct", "format.js", "percent"], text: "Percentages shown to finance use one decimal place when not whole (12.5%, not 13%).", confidence: "medium" }] : [] });
     case "analyst":
       return submit({ fixTasks: [{ file: "src/util/format.js", problem: "n/a", suggestedFix: "n/a" }], preexistingOrFlaky: false });
     default: {
@@ -96,7 +98,7 @@ function script(c: Conversation): MockTurn {
 async function main() {
   const mock = await startMockLlm((req) => script(parse(req)));
   const home = process.env.DEMO_HOME ?? mkdtempSync(join(tmpdir(), "sf-demo-"));
-  const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "demo-key-not-secret-0000", LLM_MODEL_ID: "scripted-demo-model", LLM_PROVIDER: "demo", FACTORY_HOME: home, LLM_RETRY_MAX: "0" }));
+  const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "demo-key-not-secret-0000", LLM_MODEL_ID: "scripted-demo-model", LLM_PROVIDER: "demo", FACTORY_HOME: home, LLM_RETRY_MAX: "0", FACTORY_SANDBOX: "host" }));
   const manager = new RunManager(rt, { maxConcurrent: 4, runDefaults: { maxReviewRounds: 1 } });
   const srv = await startServer({ manager, webDir: resolve(here, "../../web/dist"), port: Number(process.env.PORT ?? 4318) });
   const repo = await materializeFixture(EVAL_ROOT, "node-shop");

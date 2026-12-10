@@ -87,6 +87,12 @@ export async function materializeFixture(evalRoot: string, repo: string): Promis
   const src = join(evalRoot, "repos", repo);
   if (!existsSync(src)) throw new Error(`Fixture repo not found: ${src}`);
   const dest = join(mkdtempSync(join(tmpdir(), `sf-fixture-${repo}-`)), repo);
+  // A fixture marked .empty-repo becomes a repository with no commits at all (new-project tasks).
+  if (existsSync(join(src, ".empty-repo"))) {
+    mkdirSync(dest, { recursive: true });
+    await git(dest, ["init", "-q", "-b", "main"]);
+    return dest;
+  }
   cpSync(src, dest, { recursive: true });
   await git(dest, ["init", "-q", "-b", "main"]);
   await git(dest, ["add", "-A"]);
@@ -184,9 +190,10 @@ export async function runEval(
       reason = `committed on unexpected branch ${run.branch}`;
     } else {
       // The fixture's own main branch must be untouched (the factory only ever works in its clone).
-      const fixtureHead = (await git(source, ["rev-parse", "main"])).stdout.trim();
-      const cloneMain = (await git(run.workspaceDir, ["rev-parse", "main"])).stdout.trim();
-      if (fixtureHead !== run.baseSha || cloneMain !== run.baseSha) {
+      // An empty fixture has no main at all, and must still have none afterwards.
+      const mainOf = async (dir: string) => (await git(dir, ["rev-parse", "--verify", "-q", "refs/heads/main"], { allowFailure: true })).stdout.trim();
+      const expected = existsSync(join(t.dir, "..", "..", "repos", t.repo, ".empty-repo")) ? "" : run.baseSha;
+      if ((await mainOf(source)) !== expected || (await mainOf(run.workspaceDir)) !== expected) {
         reason = "default branch moved";
       } else {
         const oracle = await runOracle(t, run.workspaceDir);

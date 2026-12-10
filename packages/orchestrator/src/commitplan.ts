@@ -102,6 +102,22 @@ export async function deriveGroups(state: RunState, groupings: string[][]): Prom
 export async function defaultGroupings(state: RunState): Promise<string[][]> {
   const ws = state.workspaceDir;
   const unitIds = state.units.map((u) => u.unitId);
+  // A new project's scaffold (U0) is always its own first commit; the task's work is grouped after it.
+  if (unitIds[0] === "U0" && unitIds.length > 1) {
+    const rest = await defaultGroupings({ ...state, units: state.units.slice(1), baseSha: state.units[0]!.snapshot });
+    return [["U0"], ...rest];
+  }
+  // Milestones (tier XL): one commit per milestone, its review corrections included.
+  if (unitIds.some((id) => /^M\d+-/.test(id))) {
+    const byMilestone = new Map<string, string[]>();
+    for (const id of unitIds) {
+      const m = /^(M\d+)-/.exec(id)?.[1] ?? id;
+      byMilestone.set(m, [...(byMilestone.get(m) ?? []), id]);
+    }
+    const groups = [...byMilestone.values()];
+    if (await hasOrphanCorrections(state)) groups.at(-1)!.push(REVIEW_GROUP);
+    return groups;
+  }
   if (state.tier === "S" || unitIds.length <= 1) {
     return [[...unitIds, ...(await hasOrphanCorrections(state)) ? [REVIEW_GROUP] : []]];
   }

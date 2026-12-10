@@ -1,0 +1,2 @@
+{ "repo": "empty", "kind": "feature", "oracle": "node --test",
+  "task": "Start a new Node.js library (ES modules, no dependencies). Export wordFrequencies(text) from src/index.js: it returns a plain object mapping each word, lowercased, to how many times it occurs. Words are runs of letters, digits and apostrophes; everything else separates words. An empty or whitespace-only string returns {}." }

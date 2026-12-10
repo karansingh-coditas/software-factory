@@ -22,6 +22,9 @@ export interface StartRun {
   source: string;
   task: string;
   parentRunId?: string;
+  /** User vouches for the repository (needed for remote sources when no container engine exists). */
+  trusted?: boolean;
+  actor?: string;
 }
 
 export class RunManager {
@@ -33,6 +36,10 @@ export class RunManager {
     private readonly rt: FactoryPiRuntime,
     private readonly opts: { maxConcurrent?: number; runDefaults?: Partial<RunOptions> } = {},
   ) {}
+
+  get config() {
+    return this.rt.config;
+  }
 
   get homeDir(): string {
     return this.rt.config.homeDir;
@@ -78,6 +85,8 @@ export class RunManager {
       rt: this.rt,
       runId,
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
+      ...(req.trusted ? { trusted: true } : {}),
+      ...(req.actor ? { actor: req.actor } : {}),
       signal: controller.signal,
       onEvent: (e) => {
         if (e.type === "stage" && e.status === "start") run.stage = e.stage;

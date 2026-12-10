@@ -111,6 +111,24 @@ export function App() {
   );
 }
 
+/** Where the repository's install/test scripts will run, and the trust box when that is this machine. */
+function SandboxNotice({ info, remote, trusted, setTrusted }: { info: ServerInfo | undefined; remote: boolean; trusted: boolean; setTrusted: (v: boolean) => void }) {
+  if (!info) return null;
+  if (info.sandbox === "container") return <div className="notice ok">🛡 The repository's install and test scripts run in an isolated container (no network during checks).</div>;
+  if (info.sandbox === "refuse") return <div className="error">Container isolation is required (FACTORY_SANDBOX=container) but no Docker/Podman engine was found.</div>;
+  return (
+    <div className="notice warn">
+      <b>Not isolated:</b> no container engine was found, so the repository's install and test scripts run on this machine as you (with a scrubbed environment and a throwaway home folder).
+      {remote ? (
+        <label className="check">
+          <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I trust this repository to run its scripts on my machine
+          {info.untrustedPolicy === "refuse" && !trusted ? <span className="hint"> (required: untrusted remote repositories are refused)</span> : null}
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
 const EXAMPLE_TASK =
   "Customers need to be able to cancel orders. Add POST /orders/:id/cancel: it cancels a placed order, returns 200 with the order (status 'cancelled'), puts the quantities back in stock and sends an 'order_cancelled' notification with { orderId }. An already cancelled order returns 409; an unknown order returns 404.";
 
@@ -119,12 +137,18 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [trusted, setTrusted] = useState(false);
+  const [info, setInfo] = useState<ServerInfo>();
+  useEffect(() => {
+    api.info().then(setInfo, () => {});
+  }, []);
+  const remote = /^(https?|ssh|git):\/\/|^[\w.-]+@[\w.-]+:/.test(repo.trim());
   const start = async () => {
     setBusy(true);
     setError(undefined);
     try {
       localStorage.setItem("sf.lastRepo", repo);
-      onStarted((await api.start(repo, task)).runId);
+      onStarted((await api.start(repo, task, trusted)).runId);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -142,8 +166,9 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
         <label className="field">
           Repository
           <input type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/you/repo.git or a local path" spellCheck={false} />
-          <span className="hint">Uses your machine's Git credentials for private repositories.</span>
+          <span className="hint">Private repositories: a token stored with <span className="mono">factory credentials add</span>, otherwise your machine's Git credentials.</span>
         </label>
+        <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
         <label className="field">
           What should change?
           <textarea rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} />

@@ -24,12 +24,14 @@ import {
   loadRunState,
   mergeIntoNext,
   pushRun,
+  credentialFor,
   saveCommitPlan,
   taskWithAnswers,
   taskWithGuidance,
   type RunMeta,
   type RunResult,
 } from "@factory/orchestrator";
+import { detectContainerEngine } from "@factory/validation";
 import type { ServerInfo } from "./api.ts";
 import { HttpError, RunManager } from "./manager.ts";
 import { listRunItems, runDetail, runDiff, runsDir, storedEvents } from "./views.ts";
@@ -53,6 +55,10 @@ const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2",
 };
+
+const WEB_ACTOR = () => `${userInfo().username} (web)`;
+/** Container engine detection, once per process (it shells out). */
+let engineProbe: Promise<"docker" | "podman" | undefined> | undefined;
 
 const ALLOWED_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
@@ -121,14 +127,23 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
 
     switch (route) {
       case "GET /info": {
-        const info: ServerInfo = { model: manager.model.modelId, provider: manager.model.provider, homeDir, maxConcurrent: manager.maxConcurrent };
+        const sec = manager.config.security;
+        const engine = sec.sandbox === "host" ? undefined : await (engineProbe ??= detectContainerEngine(sec.containerEngine));
+        const info: ServerInfo = {
+          model: manager.model.modelId,
+          provider: manager.model.provider,
+          homeDir,
+          maxConcurrent: manager.maxConcurrent,
+          sandbox: engine ? "container" : sec.sandbox === "container" ? "refuse" : "host",
+          untrustedPolicy: sec.untrusted,
+        };
         return send(res, 200, info);
       }
       case "GET /runs":
         return send(res, 200, listRunItems(homeDir, manager, { archived: url.searchParams.get("archived") === "1" }));
       case "POST /runs": {
         const body = await readBody(req);
-        const runId = manager.start({ source: resolveSource(str(body.repo, "repo")), task: str(body.task, "task") });
+        const runId = manager.start({ source: resolveSource(str(body.repo, "repo")), task: str(body.task, "task"), trusted: body.trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "GET /runs/:id": {
@@ -144,11 +159,11 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       case "POST /runs/:id/archive": {
         const dir = runDirOf(id);
         if (manager.isActive(id)) throw new HttpError(409, "A running run cannot be archived; cancel it or wait for it to finish");
-        archiveRun(dir, `${userInfo().username} (web)`);
+        archiveRun(dir, WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
       }
       case "POST /runs/:id/unarchive":
-        unarchiveRun(runDirOf(id));
+        unarchiveRun(runDirOf(id), WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
       case "POST /runs/:id/cancel":
         if (!manager.cancel(id)) throw new HttpError(409, "Run is not running");
@@ -159,17 +174,17 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         if (summary?.status !== "needs_input" || !summary.questions?.length) throw new HttpError(409, "This run is not waiting for answers");
         const answers = (body.answers ?? {}) as Record<string, string>;
         const task = taskWithAnswers(metaOf(id).task, summary.questions, answers);
-        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id });
+        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "POST /runs/:id/retry": {
         const body = await readBody(req);
         const task = taskWithGuidance(metaOf(id).task, str(body.guidance, "guidance"), summaryOf(id)?.error);
-        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id });
+        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "POST /runs/:id/accept": {
-        acceptEscalation(loadRunState(runDirOf(id)), `${userInfo().username} (web)`);
+        acceptEscalation(loadRunState(runDirOf(id)), WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
       }
       case "PUT /runs/:id/commit-plan": {
@@ -202,7 +217,7 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         return send(res, 200, plan);
       }
       case "POST /runs/:id/approve": {
-        await approveCommits(loadRunState(runDirOf(id)));
+        await approveCommits(loadRunState(runDirOf(id)), WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
       }
       case "POST /runs/:id/push": {
@@ -210,8 +225,8 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         const state = loadRunState(runDirOf(id));
         // The typed branch name is the human confirmation; it becomes a single-use approval token.
         if (str(body.confirmBranch, "confirmBranch") !== state.branch) throw new HttpError(400, "The branch name you typed does not match");
-        const approval = grantPushApproval(state, `${userInfo().username} (web)`);
-        const { output } = await pushRun(state, approval);
+        const approval = grantPushApproval(state, WEB_ACTOR());
+        const { output } = await pushRun(state, approval, new Date(), credentialFor(manager.config, state.remote.url));
         return send(res, 200, { output, detail: await runDetail(homeDir, id, manager) });
       }
       default:

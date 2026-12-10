@@ -3,8 +3,8 @@
  * compare against the pre-change baseline at command level, and run deterministic diff hygiene checks.
  * Test-ID-level comparison (JUnit/TAP/pytest parsers) arrives in P3.
  *
- * NOTE: these commands are the repository's own scripts, i.e. untrusted code — the same trust a CI runner
- * extends. Container isolation for them is P6 work.
+ * NOTE: these commands are the repository's own scripts, i.e. untrusted code. They run through a Sandbox
+ * (sandbox.ts): a container when available, otherwise a hardened host process.
  */
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
@@ -12,23 +12,14 @@ import { join } from "node:path";
 import { redact } from "@factory/pi-runtime";
 import type { CommandKind, DiscoveredCommand } from "@factory/repo-intel";
 
-/** Environment variables a build/test command plausibly needs. Everything else (tokens, keys) is dropped. */
-const ENV_ALLOWLIST = [
-  "PATH", "Path", "PATHEXT", "SystemRoot", "SYSTEMROOT", "windir", "ComSpec", "SystemDrive",
-  "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
-  "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "NUMBER_OF_PROCESSORS",
-  "PROCESSOR_ARCHITECTURE", "OS", "LANG", "LC_ALL", "TERM", "SHELL", "USER", "USERNAME", "LOGNAME",
-  "NVM_DIR", "NVM_HOME", "NVM_SYMLINK", "PYENV_ROOT", "GOPATH", "GOROOT", "JAVA_HOME", "CARGO_HOME", "RUSTUP_HOME",
-];
+import { scrubbedEnv } from "./env.ts";
+import type { Phase, Sandbox } from "./sandbox.ts";
 
-export function scrubbedEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const k of ENV_ALLOWLIST) if (base[k] !== undefined) env[k] = base[k];
-  return { ...env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", npm_config_fund: "false", npm_config_audit: "false", PYTHONDONTWRITEBYTECODE: "1" };
-}
+export { scrubbedEnv } from "./env.ts";
+export * from "./sandbox.ts";
 
 /** A command to run: discovered checks carry an id and a working directory; ad-hoc ones need not. */
-export type RunnableCommand = Pick<DiscoveredCommand, "kind" | "command" | "source"> & Partial<Pick<DiscoveredCommand, "id" | "cwd" | "env">>;
+export type RunnableCommand = Pick<DiscoveredCommand, "kind" | "command" | "source"> & Partial<Pick<DiscoveredCommand, "id" | "cwd" | "env" | "stack">>;
 
 export interface CommandResult {
   /** The check id ("test", "backend:test"); equals kind for ad-hoc commands. */
@@ -62,20 +53,29 @@ export interface RunOptions {
   logPath?: string;
   knownSecrets?: readonly string[];
   tailChars?: number;
+  /** Where to run. Default: an unhardened host process (tests, trusted ad-hoc commands). */
+  sandbox?: Sandbox;
+  /** Per-run tool dir (venvs, caches), mounted into containers. */
+  toolDir?: string;
+  /** "install" may use the network inside a container; "check" never does. */
+  phase?: Phase;
 }
 
 export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<CommandResult> {
   const started = Date.now();
   const tailMax = opts.tailChars ?? 6000;
   return new Promise((resolve) => {
-    const child = spawn(cmd.command, {
-      cwd: cmd.cwd ? join(opts.cwd, cmd.cwd) : opts.cwd,
-      env: { ...scrubbedEnv(), ...cmd.env },
-      shell: true,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const phase: Phase = opts.phase ?? (cmd.kind === "install" ? "install" : "check");
+    const prepared = opts.sandbox?.prepare(cmd, { workspace: opts.cwd, toolDir: opts.toolDir ?? join(opts.cwd, "..", "tools"), phase });
+    const common = { windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+    const child = prepared?.file
+      ? spawn(prepared.file, prepared.args ?? [], { ...common, cwd: prepared.cwd, env: prepared.env })
+      : spawn(prepared?.shell ?? cmd.command, {
+          ...common,
+          cwd: prepared?.cwd ?? (cmd.cwd ? join(opts.cwd, cmd.cwd) : opts.cwd),
+          env: prepared?.env ?? { ...scrubbedEnv(), ...cmd.env },
+          shell: true,
+        });
     if (opts.logPath) mkdirSync(join(opts.logPath, ".."), { recursive: true });
     const log = opts.logPath ? createWriteStream(opts.logPath) : undefined;
     let tail = "";
@@ -89,6 +89,7 @@ export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<Comm
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
+      prepared?.onTimeout?.();
       if (child.pid) killTree(child.pid);
     }, opts.timeoutMs);
     const finish = (exitCode: number | null) => {

@@ -105,11 +105,11 @@ export function withDefaults(script: Script, custom: readonly Conversation["role
   };
 }
 
-export async function setup(script: Script, fixture = "node-strings", custom: readonly Conversation["role"][] = []) {
+export async function setup(script: Script, fixture = "node-strings", custom: readonly Conversation["role"][] = [], extraEnv: Record<string, string> = {}) {
   const full = withDefaults(script, custom);
   harness.mock = await startMockLlm((req) => full(parse(req)));
   const home = mkdtempSync(join(tmpdir(), "sf-run-"));
-  const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: harness.mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0" }));
+  const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: harness.mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0", FACTORY_SANDBOX: "host", ...extraEnv }));
   const source = await materializeFixture(EVAL_ROOT, fixture);
   const mainBefore = (await git(source, ["rev-parse", "main"])).stdout.trim();
   const events: RunEvent[] = [];

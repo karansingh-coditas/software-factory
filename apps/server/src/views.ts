@@ -99,6 +99,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(summary?.filesChanged ? { filesChanged: summary.filesChanged } : {}),
     ...(summary?.validation ? { checks: summary.validation.comparisons.map((c) => ({ kind: c.id ?? c.kind, verdict: c.verdict })) } : {}),
     ...(summary?.baselineFailures?.length ? { baselineFailures: summary.baselineFailures } : {}),
+    ...(summary?.sandbox ? { sandbox: summary.sandbox } : {}),
     actions: {
       answer: status === "needs_input" && questions.length > 0,
       accept: status === "escalated" && !!state?.escalation,

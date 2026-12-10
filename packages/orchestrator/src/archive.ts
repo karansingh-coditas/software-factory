@@ -5,6 +5,7 @@
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { audit, homeOfRunDir } from "./audit.ts";
 
 export interface ArchiveMarker {
   archivedAt: string;
@@ -30,9 +31,13 @@ export function archiveRun(runDir: string, by: string): ArchiveMarker {
   if (existing) return existing;
   const marker: ArchiveMarker = { archivedAt: new Date().toISOString(), archivedBy: by };
   writeFileSync(markerFile(runDir), JSON.stringify(marker, null, 2) + "\n");
+  audit(homeOfRunDir(runDir), { actor: by, action: "run.archive", runId: runIdOf(runDir) });
   return marker;
 }
 
-export function unarchiveRun(runDir: string): void {
+export function unarchiveRun(runDir: string, by?: string): void {
   rmSync(markerFile(runDir), { force: true });
+  audit(homeOfRunDir(runDir), { ...(by ? { actor: by } : {}), action: "run.unarchive", runId: runIdOf(runDir) });
 }
+
+const runIdOf = (runDir: string) => runDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? runDir;

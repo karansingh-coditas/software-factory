@@ -4,6 +4,7 @@
  */
 import { createInterface } from "node:readline/promises";
 import { userInfo } from "node:os";
+import type { FactoryConfig } from "@factory/config";
 import { git } from "@factory/git";
 import {
   approveCommits,
@@ -16,8 +17,8 @@ import {
   loadCommitPlan,
   loadRunState,
   mergeIntoNext,
-  prePushGuard,
   pushRun,
+  credentialFor,
   saveCommitPlan,
 } from "@factory/orchestrator";
 import { renderCommitPlan, renderRunState } from "./render.ts";
@@ -35,7 +36,7 @@ export function cmdArchive(homeDir: string, runRef: string | undefined, restore:
   const runDir = findRunDir(homeDir, runRef);
   if (restore) {
     if (!isArchived(runDir)) throw new Error("That run is not archived");
-    unarchiveRun(runDir);
+    unarchiveRun(runDir, `${userInfo().username} (cli)`);
     console.log(`Restored ${runDir.split(/[\\/]/).pop()} from the archive.`);
   } else {
     if (isArchived(runDir)) throw new Error("That run is already archived");
@@ -80,7 +81,7 @@ export function cmdCommits(homeDir: string, args: string[], opts: { subject?: st
 export async function cmdApprove(homeDir: string, runRef: string | undefined): Promise<number> {
   if (!runRef) throw new Error("usage: factory approve <run>");
   const state = loadRunState(findRunDir(homeDir, runRef));
-  const { state: next, shas } = await approveCommits(state);
+  const { state: next, shas } = await approveCommits(state, `${userInfo().username} (cli)`);
   const log = (await git(next.workspaceDir, ["log", "--oneline", "--no-decorate", `${next.baseSha}..${next.branch}`])).stdout.trim();
   console.log(`✅ Created ${shas.length} commit(s) on ${next.branch}; final tree verified against the reviewed tree.\n`);
   console.log(log.split("\n").map((l) => `   ${l}`).join("\n"));
@@ -97,7 +98,7 @@ async function ask(question: string): Promise<string> {
   }
 }
 
-export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined): Promise<number> {
+export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined, config?: Pick<FactoryConfig, "homeDir" | "secretKey">): Promise<number> {
   if (!runRef) throw new Error("usage: factory push <run> [--confirm <branch>]");
   const state = loadRunState(findRunDir(homeDir, runRef));
   if (state.status === "awaiting_approval") throw new Error(`Approve the commits first: factory approve ${state.runId}`);
@@ -115,10 +116,10 @@ export async function cmdPush(homeDir: string, runRef: string | undefined, confi
     return 3;
   }
   // The human confirmation becomes a single-use approval token that the deterministic guard verifies.
-  const token = grantPushApproval(state, userInfo().username);
-  const guard = await prePushGuard(state, token);
-  if (!guard.ok) throw new Error(`Push refused:\n  - ${guard.problems.join("\n  - ")}`);
-  const { output } = await pushRun(state, token);
+  const token = grantPushApproval(state, `${userInfo().username} (cli)`);
+  const auth = config ? credentialFor(config, state.remote.url) : undefined;
+  if (auth) console.log(`Using the stored credential for this remote (user ${auth.username}).`);
+  const { output } = await pushRun(state, token, new Date(), auth);
   console.log(`🚀 Pushed ${state.branch} to ${state.remote.name}.`);
   if (output) console.log(output.split("\n").map((l) => `   ${l}`).join("\n"));
   return 0;

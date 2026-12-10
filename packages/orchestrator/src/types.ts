@@ -76,6 +76,8 @@ export interface RunResult {
   validation?: ValidationVerdict;
   /** Checks that already failed before any change: the change could not be validated against them. */
   baselineFailures?: string[];
+  /** Where the repository's scripts ran: "container" (isolated) or "host" (not isolated). */
+  sandbox?: "container" | "host";
   hygiene?: HygieneFinding[];
   questions?: TaskBrief["questions"];
   error?: string;
@@ -117,6 +119,15 @@ export interface RunOptions {
   runId?: string;
   /** The run this one follows up (answers to its questions, or a retry with guidance). */
   parentRunId?: string;
+  /**
+   * The user vouches for this repository: its scripts may run on the host when no container engine
+   * is available. Local paths and FACTORY_TRUSTED_SOURCES prefixes are trusted without this.
+   */
+  trusted?: boolean;
+  /** Who started the run, for the audit log (default: OS user via CLI). */
+  actor?: string;
+  /** Test hook: force a container engine (or null for none) instead of detecting one. */
+  containerEngine?: "docker" | "podman" | null;
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
 }
@@ -128,6 +139,7 @@ export interface RunMeta {
   task: string;
   startedAt: string;
   parentRunId?: string;
+  trusted?: boolean;
 }
 
 export const DEFAULT_IDENTITY: CommitIdentity = { name: "AI Software Factory", email: "factory@localhost" };

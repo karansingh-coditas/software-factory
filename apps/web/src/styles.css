@@ -161,3 +161,7 @@ table.list th { color: var(--muted); font-weight: 550; font-size: 12px; }
 .mono { font-family: var(--mono); font-size: 12.5px; }
 .muted { color: var(--muted); }
 .spaced > * + * { margin-top: 10px; }
+.notice { border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-bottom: 12px; }
+.notice.ok { color: var(--ok); background: var(--ok-soft); }
+.notice.warn { color: var(--warn); background: var(--warn-soft); }
+.notice .check { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--fg, inherit); font-weight: 500; }

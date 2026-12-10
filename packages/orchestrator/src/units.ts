@@ -49,6 +49,7 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
     timeoutMs: ctx.checkTimeoutMs,
     knownSecrets: ctx.rt.knownSecrets,
     baseline,
+    exec: ctx.exec,
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });
 

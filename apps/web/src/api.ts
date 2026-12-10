@@ -32,7 +32,7 @@ export const api = {
   unarchive: (id: string) => call<RunDetail>("POST", `/runs/${id}/unarchive`),
   run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
   diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
-  start: (repo: string, task: string) => call<{ runId: string }>("POST", "/runs", { repo, task }),
+  start: (repo: string, task: string, trusted = false) => call<{ runId: string }>("POST", "/runs", { repo, task, trusted }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
   answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),
   retry: (id: string, guidance: string) => call<{ runId: string }>("POST", `/runs/${id}/retry`, { guidance }),

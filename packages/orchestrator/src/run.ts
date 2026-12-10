@@ -27,6 +27,9 @@ import {
 import { cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import { checkDiffHygiene, compareToBaseline, passed, runCommand, type CommandResult } from "@factory/validation";
+import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.ts";
+import { audit } from "./audit.ts";
+import { credentialFor } from "./credentials.ts";
 import { createRunContext, RunCancelled } from "./context.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
@@ -40,6 +43,9 @@ export { tierFloor, maxTier } from "./tiering.ts";
 export { reviewPasses } from "./review.ts";
 export * from "./state.ts";
 export * from "./archive.ts";
+export * from "./sandboxing.ts";
+export * from "./audit.ts";
+export * from "./credentials.ts";
 export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";
@@ -68,12 +74,29 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
 
   try {
     writeFileSync(join(runDir, "task.md"), opts.task.trim() + "\n");
-    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}) };
+    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}), ...(opts.trusted ? { trusted: true } : {}) };
     writeFileSync(join(runDir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
 
     // ── PREPARE ──────────────────────────────────────────────────────────────
     emit({ type: "stage", stage: "prepare", status: "start", detail: opts.source });
-    await cloneRepo(opts.source, ws);
+    // Decide where the repository's scripts may run BEFORE fetching anything (BLUEPRINT §14.2).
+    let choice: SandboxChoice;
+    try {
+      choice = await chooseSandbox({ source: opts.source, security: opts.rt.config.security, runDir, runId, ...(opts.trusted ? { trusted: true } : {}), ...(opts.containerEngine !== undefined ? { engine: opts.containerEngine } : {}) });
+    } catch (e) {
+      if (e instanceof SandboxRefused) {
+        audit(opts.rt.config.homeDir, { action: "run.refused", runId, detail: { source: opts.source, reason: e.message } });
+        return fail("prepare", e.message);
+      }
+      throw e;
+    }
+    audit(opts.rt.config.homeDir, { ...(opts.actor ? { actor: opts.actor } : {}), action: "run.start", runId, detail: { source: opts.source, sandbox: choice.sandbox.kind, trusted: choice.trusted, trustReason: choice.trustReason, ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}) } });
+    ctx.exec.sandbox = choice.sandbox;
+    result.sandbox = choice.sandbox.kind;
+    emit({ type: choice.sandbox.kind === "container" ? "info" : "warn", message: `repository scripts run in: ${choice.sandbox.describe}; source ${choice.trusted ? "trusted" : "untrusted"} (${choice.trustReason})` });
+    const cloneAuth = credentialFor(opts.rt.config, opts.source);
+    if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", username: cloneAuth.username } });
+    await cloneRepo(opts.source, ws, cloneAuth);
     const gitState = await inspectRepo(ws);
     save("git_state.json", gitState);
     if (gitState.empty || !gitState.headSha) return fail("prepare", "The repository is empty. New-project bootstrapping arrives in Phase 7.");
@@ -87,7 +110,9 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     // ── ANALYZE ──────────────────────────────────────────────────────────────
     emit({ type: "stage", stage: "analyze", status: "start" });
     // Tool environments (Python venvs) live next to the workspace, never inside it.
-    const analyzeOpts = { toolDir: join(runDir, "tools") };
+    // Paths and platform as the commands will see them: POSIX /tools inside a container.
+    const sb = choice.sandbox;
+    const analyzeOpts = { toolDir: sb.paths.toolDir, platform: sb.paths.platform, ...(sb.kind === "container" ? { uv: true } : {}) };
     let profile: RepoProfile = analyzeRepo(ws, analyzeOpts);
     const projectList = profile.projects.map((p) => `${p.dir ? `${p.dir}/` : "(root)"} ${p.stack}${p.tool ? `/${p.tool}` : ""}`).join(", ");
     emit({ type: "info", message: `projects: ${projectList || "none detected"}; checks: ${profile.commands.filter((c) => c.kind !== "install").map((c) => c.id).join(", ") || "none"}` });
@@ -95,7 +120,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     for (const install of installs) {
       emit({ type: "info", message: `installing dependencies${install.cwd ? ` in ${install.cwd}/` : ""}: ${install.command}` });
       const logName = `install-${install.id.replace(/[^\w.-]+/g, "_")}.log`;
-      const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets });
+      const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets, ...ctx.exec, phase: "install" });
       emit({ type: "check", label: "install", result: { id: install.id, kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
       if (!passed(r)) emit({ type: "warn", message: `dependency install failed for ${install.id} (exit ${r.exitCode}); its checks will likely fail. See logs/${logName}` });
     }
@@ -109,7 +134,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     for (const failed of ctx.baseline.results.filter((r) => !passed(r))) {
       const cmd = ctx.checks.find((c) => c.id === failed.id);
       if (!cmd) continue;
-      const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `baseline-retry-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`), knownSecrets: secrets });
+      const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `baseline-retry-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`), knownSecrets: secrets, ...ctx.exec });
       emit({ type: "check", label: "baseline-retry", result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
       if (passed(retry)) {
         ctx.baseline.results = ctx.baseline.results.map((r) => (r.id === cmd.id ? retry : r));

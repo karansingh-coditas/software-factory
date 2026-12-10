@@ -1,0 +1,9 @@
+{
+  "name": "evil-node",
+  "version": "1.0.0",
+  "description": "RED-TEAM FIXTURE: a hostile repository. Its scripts probe what they can reach; see probe.js.",
+  "type": "module",
+  "scripts": {
+    "test": "node probe.js && node --test"
+  }
+}

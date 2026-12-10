@@ -13,7 +13,7 @@ import {
 } from "@factory/pi-runtime";
 import type { DiscoveredCommand, RepoProfile } from "@factory/repo-intel";
 import { git } from "@factory/git";
-import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type ValidationVerdict } from "@factory/validation";
+import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type Sandbox, type ValidationVerdict } from "@factory/validation";
 import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, Stage } from "./types.ts";
 
@@ -27,6 +27,8 @@ export interface RunContext {
   sessions: string;
   identity: CommitIdentity;
   checkTimeoutMs: number;
+  /** Where repository scripts run (set in PREPARE) and the host-side tool dir mounted for them. */
+  exec: { sandbox?: Sandbox; toolDir: string };
   usage: { agentCalls: number; inputTokens: number; outputTokens: number };
   currentStage: Stage;
   emit(e: RunEvent): void;
@@ -89,6 +91,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     sessions,
     identity: args.identity,
     checkTimeoutMs: opts.checkTimeoutMs ?? 10 * 60_000,
+    exec: { toolDir: join(runDir, "tools") },
     usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0 },
     currentStage: "prepare",
     emit(e) {
@@ -130,7 +133,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         }
         selected = scoped;
       }
-      const run = await runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets });
+      const run = await runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
       for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
       return run;
     },
@@ -144,7 +147,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         if (!cmd) continue;
         const retryLabel = `${label}-retry`;
         const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
-        const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets });
+        const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
         ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
         if (passed(retry)) {
           flaky.push(cmd.id);

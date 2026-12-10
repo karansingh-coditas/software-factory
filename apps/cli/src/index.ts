@@ -19,6 +19,7 @@ import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
 import { cmdApprove, cmdArchive, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
+import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
 import { RunManager } from "../../server/src/manager.ts";
 import { startServer } from "../../server/src/server.ts";
 
@@ -27,9 +28,11 @@ const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../eva
 const USAGE = `Usage:
 
   Run a task
-    factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--auto-commit]
+    factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--auto-commit] [--trust]
         Clone, understand, plan, implement, review. Stops with a commit plan awaiting your approval
         (--auto-commit creates the commits right away). Never pushes.
+        --trust: you vouch for a remote repository, so its install/test scripts may run on this
+        machine when no container engine (Docker/Podman) is available to isolate them.
 
   Web UI
     factory serve [--port 4317]                          start the web UI on http://127.0.0.1:<port>
@@ -46,6 +49,13 @@ const USAGE = `Usage:
   Evaluation
     factory eval [--task <id,...>] [--context p1|p2] [--review off] [--check-oracles] [--retrieval]
     factory models:qualify [--trials <n>] [--probe <id,...>] [--delay <s>]
+
+  Security
+    factory sandbox                                      where repository scripts run, and why
+    factory credentials [list]                           stored (encrypted) Git tokens
+    factory credentials add <https-url-prefix> [--username <u>]   token read hidden from the prompt/stdin
+    factory credentials remove <https-url-prefix>
+    factory audit [<run-id>] [--limit <n>]               who started, approved, trusted and pushed what
 
   Setup
     factory config:generate
@@ -80,6 +90,9 @@ async function main(argv: string[]): Promise<number> {
       body: { type: "string" },
       confirm: { type: "string" },
       archived: { type: "boolean" },
+      trust: { type: "boolean" },
+      username: { type: "string" },
+      limit: { type: "string", default: "50" },
       port: { type: "string", default: "4317" },
       help: { type: "boolean", short: "h" },
     },
@@ -115,6 +128,7 @@ async function main(argv: string[]): Promise<number> {
         rt,
         rateLimit,
         ...(values["auto-commit"] ? { autoCommit: true } : {}),
+        ...(values.trust ? { trusted: true } : {}),
         onEvent: (e) => {
           const line = renderEvent(e);
           if (line) console.log(line);
@@ -145,7 +159,13 @@ async function main(argv: string[]): Promise<number> {
     case "approve":
       return cmdApprove(config.homeDir, positionals[1]);
     case "push":
-      return cmdPush(config.homeDir, positionals[1], values.confirm);
+      return cmdPush(config.homeDir, positionals[1], values.confirm, config);
+    case "credentials":
+      return cmdCredentials(config, positionals.slice(1), { ...(values.username ? { username: values.username } : {}) });
+    case "audit":
+      return cmdAudit(config, positionals[1], Number(values.limit));
+    case "sandbox":
+      return cmdSandbox(config);
     case "eval": {
       const ids = values.task?.split(",").map((s) => s.trim()).filter(Boolean);
       const tasks = loadTasks(EVAL_ROOT, ids);

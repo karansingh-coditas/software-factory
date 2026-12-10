@@ -73,6 +73,14 @@ describe("project discovery", () => {
 
   it("keeps single-project repos unchanged: ids are plain kinds, run at the root", () => {
     const ws = repo({ "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "a.test.js": "" });
-    expect(analyzeRepo(ws).commands).toEqual([{ id: "test", kind: "test", command: "npm test", source: "package.json#scripts.test", cwd: "" }]);
+    expect(analyzeRepo(ws).commands).toEqual([{ id: "test", kind: "test", command: "npm test", source: "package.json#scripts.test", cwd: "", stack: "node" }]);
+  });
+
+  it("describes commands for a Linux container when asked, even on a Windows host", () => {
+    const ws = repo({ "backend/pyproject.toml": "[project]\nname='b'\n[tool.ruff]\n", "backend/uv.lock": "", "backend/tests/test_a.py": "", "web/package.json": JSON.stringify({ scripts: { test: "node --test" } }) });
+    const p = analyzeRepo(ws, { toolDir: "/tools", platform: "linux", uv: true });
+    const test = p.commands.find((c) => c.id === "backend:test")!;
+    expect(test).toMatchObject({ command: "uv run --frozen pytest -q", cwd: "backend", stack: "uv", env: { UV_PROJECT_ENVIRONMENT: "/tools/venv-backend" } });
+    expect(p.commands.find((c) => c.id === "web:test")?.stack).toBe("node");
   });
 });

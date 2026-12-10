@@ -27,12 +27,73 @@ export interface LlmConfig {
   retry: { maxRetries: number; baseDelayMs: number };
 }
 
+export interface SecurityConfig {
+  /**
+   * Where the repository's own scripts (installs, builds, tests) run:
+   * "container" requires Docker/Podman; "host" runs them as your user (not isolated);
+   * "auto" uses a container when an engine is available, otherwise the host.
+   */
+  sandbox: "auto" | "container" | "host";
+  containerEngine?: "docker" | "podman";
+  /** Image per project stack (node, python, uv, go, rust, java) plus "default". */
+  images: Record<string, string>;
+  cpus: string;
+  memory: string;
+  pidsLimit: number;
+  /** User to run as inside containers (e.g. "1000:1000"); engine default when unset. */
+  containerUser?: string;
+  /** Without container isolation: "refuse" repositories that are not marked trusted, or "allow" them. */
+  untrusted: "refuse" | "allow";
+  /** Sources trusted without asking: path or URL prefixes (case-insensitive). */
+  trustedSources: string[];
+}
+
 export interface FactoryConfig {
   llm: LlmConfig;
+  security: SecurityConfig;
   /** Non-fatal configuration concerns, shown to the user. */
   warnings: string[];
   /** Root directory for factory state (generated Pi agent dir, runs, caches). */
   homeDir: string;
+  /** Encrypts stored Git credentials (FACTORY_SECRET_KEY). Memory only, like the LLM key. */
+  secretKey?: string;
+}
+
+export const DEFAULT_SANDBOX_IMAGES: Record<string, string> = {
+  node: "node:22-bookworm-slim",
+  python: "python:3.12-slim-bookworm",
+  uv: "ghcr.io/astral-sh/uv:python3.12-bookworm-slim",
+  go: "golang:1.23-bookworm",
+  rust: "rust:1-slim-bookworm",
+  java: "maven:3-eclipse-temurin-21",
+  default: "node:22-bookworm-slim",
+};
+
+function loadSecurity(env: Record<string, string>, problems: string[]): SecurityConfig {
+  const sandbox = (env.FACTORY_SANDBOX?.trim() || "auto") as SecurityConfig["sandbox"];
+  if (!["auto", "container", "host"].includes(sandbox)) problems.push("FACTORY_SANDBOX must be auto, container or host");
+  const engine = env.FACTORY_CONTAINER_ENGINE?.trim() as SecurityConfig["containerEngine"] | undefined;
+  if (engine && !["docker", "podman"].includes(engine)) problems.push("FACTORY_CONTAINER_ENGINE must be docker or podman");
+  const untrusted = (env.FACTORY_UNTRUSTED?.trim() || "refuse") as SecurityConfig["untrusted"];
+  if (!["refuse", "allow"].includes(untrusted)) problems.push("FACTORY_UNTRUSTED must be refuse or allow");
+  const images = { ...DEFAULT_SANDBOX_IMAGES };
+  for (const [k, v] of Object.entries(env)) {
+    const stack = /^FACTORY_SANDBOX_IMAGE_([A-Z]+)$/.exec(k)?.[1];
+    if (stack && v.trim()) images[stack.toLowerCase()] = v.trim();
+  }
+  const pids = Number(env.FACTORY_SANDBOX_PIDS?.trim() || 1024);
+  if (!Number.isInteger(pids) || pids < 64) problems.push("FACTORY_SANDBOX_PIDS must be an integer >= 64");
+  return {
+    sandbox,
+    ...(engine ? { containerEngine: engine } : {}),
+    images,
+    cpus: env.FACTORY_SANDBOX_CPUS?.trim() || "2",
+    memory: env.FACTORY_SANDBOX_MEMORY?.trim() || "4g",
+    pidsLimit: pids,
+    ...(env.FACTORY_SANDBOX_USER?.trim() ? { containerUser: env.FACTORY_SANDBOX_USER.trim() } : {}),
+    untrusted,
+    trustedSources: (env.FACTORY_TRUSTED_SOURCES ?? "").split(/[;,]/).map((s) => s.trim()).filter(Boolean),
+  };
 }
 
 export class ConfigError extends Error {
@@ -131,6 +192,7 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
   }
 
   const retry = { maxRetries: int("LLM_RETRY_MAX", 3, 0), baseDelayMs: int("LLM_RETRY_BASE_DELAY_MS", 2000) };
+  const security = loadSecurity(env, problems);
 
   if (problems.length) throw new ConfigError(problems);
 
@@ -155,7 +217,9 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
       provider, api, baseUrl: baseUrl.replace(/\/+$/, ""), apiKey, modelId, contextWindow, maxTokens,
       reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, compat, retry,
     },
+    security,
     warnings,
     homeDir: env.FACTORY_HOME?.trim() || `${cwd}/.factory`,
+    ...(env.FACTORY_SECRET_KEY?.trim() ? { secretKey: env.FACTORY_SECRET_KEY.trim() } : {}),
   };
 }

@@ -14,8 +14,10 @@ import {
   remoteBranchHead,
   remoteUrl,
   treeOf,
+  type GitAuth,
 } from "@factory/git";
 import { saveRunState, type RunState } from "./state.ts";
+import { audit, homeOfRunDir } from "./audit.ts";
 
 export const APPROVAL_TTL_MS = 15 * 60_000;
 
@@ -42,6 +44,7 @@ export function grantPushApproval(state: RunState, grantedBy: string, now = new 
   const records = readApprovals(state);
   records.push({ kind: "push", tokenHash: hash(token), grantedBy, grantedAt: now.toISOString(), expiresAt: new Date(now.getTime() + APPROVAL_TTL_MS).toISOString() });
   writeFileSync(approvalsFile(state), JSON.stringify(records, null, 2) + "\n");
+  audit(homeOfRunDir(state.runDir), { actor: grantedBy, action: "push.approve", runId: state.runId, detail: { branch: state.branch, remote: state.remote.url } });
   return token;
 }
 
@@ -53,7 +56,7 @@ export interface GuardResult {
 }
 
 /** Every check must pass. Pure verification; consumes nothing. */
-export async function prePushGuard(state: RunState, token: string, now = new Date()): Promise<GuardResult> {
+export async function prePushGuard(state: RunState, token: string, now = new Date(), auth?: GitAuth): Promise<GuardResult> {
   const problems: string[] = [];
   const ws = state.workspaceDir;
 
@@ -84,7 +87,7 @@ export async function prePushGuard(state: RunState, token: string, now = new Dat
 
   let alreadyPushed = false;
   if (problems.length === 0) {
-    const remoteHead = await remoteBranchHead(ws, state.remote.name, state.branch);
+    const remoteHead = await remoteBranchHead(ws, state.remote.name, state.branch, auth);
     if (remoteHead && remoteHead === branchHead) alreadyPushed = true;
     else if (remoteHead) problems.push(`the remote already has a different ${state.branch}; the factory never overwrites remote branches`);
   }
@@ -99,19 +102,25 @@ function consume(state: RunState, token: string, now: Date) {
 }
 
 /** Guard → consume the approval → push exactly one branch (no force) → verify the remote → record. */
-export async function pushRun(state: RunState, token: string, now = new Date()): Promise<{ state: RunState; output: string }> {
-  const guard = await prePushGuard(state, token, now);
-  if (!guard.ok) throw new Error(`Push refused:\n  - ${guard.problems.join("\n  - ")}`);
+export async function pushRun(state: RunState, token: string, now = new Date(), auth?: GitAuth): Promise<{ state: RunState; output: string }> {
+  const home = homeOfRunDir(state.runDir);
+  const guard = await prePushGuard(state, token, now, auth);
+  if (!guard.ok) {
+    audit(home, { action: "push.refused", runId: state.runId, detail: { branch: state.branch, problems: guard.problems } });
+    throw new Error(`Push refused:\n  - ${guard.problems.join("\n  - ")}`);
+  }
   consume(state, token, now); // single use, even if the push itself fails
   if (guard.alreadyPushed) {
     const next: RunState = { ...state, status: "pushed", pushedAt: state.pushedAt ?? now.toISOString(), pushOutput: "remote already up to date" };
     saveRunState(next);
     return { state: next, output: "remote already up to date" };
   }
-  const output = await pushBranchUnguarded(state.workspaceDir, state.remote.name, state.branch, state.defaultBranch);
-  const remoteHead = await remoteBranchHead(state.workspaceDir, state.remote.name, state.branch);
+  if (auth) audit(home, { action: "credential.use", runId: state.runId, detail: { for: "push", username: auth.username } });
+  const output = await pushBranchUnguarded(state.workspaceDir, state.remote.name, state.branch, state.defaultBranch, auth);
+  const remoteHead = await remoteBranchHead(state.workspaceDir, state.remote.name, state.branch, auth);
   if (remoteHead !== state.commits?.at(-1)) throw new Error(`Push reported success but the remote ${state.branch} is ${remoteHead}`);
   const next: RunState = { ...state, status: "pushed", pushedAt: now.toISOString(), pushOutput: output };
   saveRunState(next);
+  audit(home, { action: "push.done", runId: state.runId, detail: { branch: state.branch, remote: state.remote.url, head: remoteHead } });
   return { state: next, output };
 }

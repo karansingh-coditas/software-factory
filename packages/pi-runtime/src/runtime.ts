@@ -35,5 +35,5 @@ export async function createFactoryPiRuntime(config: FactoryConfig): Promise<Fac
   };
   modelFor("default"); // fail fast on a broken config
 
-  return { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey] };
+  return { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey, ...(config.secretKey ? [config.secretKey] : [])] };
 }

@@ -19,6 +19,7 @@ import type { Static, TSchema } from "typebox";
 import { defaultGroupings, deriveGroups, readCommitPlan, REVIEW_GROUP, validateCommitPlan, type CommitPlan } from "./commitplan.ts";
 import { composeCommits } from "./compose.ts";
 import { saveRunState, type RunState } from "./state.ts";
+import { audit, homeOfRunDir } from "./audit.ts";
 
 export const commitPlanPath = (state: RunState) => join(state.runDir, "commit_plan.json");
 
@@ -109,8 +110,9 @@ export function acceptEscalation(state: RunState, by: string): RunState {
 }
 
 /** Approve: validate the (possibly edited) plan, compose the commits, verify, record. */
-export async function approveCommits(state: RunState): Promise<{ state: RunState; shas: string[] }> {
+export async function approveCommits(state: RunState, actor?: string): Promise<{ state: RunState; shas: string[] }> {
   if (state.status !== "awaiting_approval") throw new Error(`Run ${state.runId} is ${state.status}, not awaiting approval`);
+  audit(homeOfRunDir(state.runDir), { ...(actor ? { actor } : {}), action: "commits.approve", runId: state.runId, detail: { branch: state.branch } });
   const plan = loadCommitPlan(state);
   const hasReview = plan.commits.some((c) => c.unitIds.includes(REVIEW_GROUP));
   const problems = validateCommitPlan(plan, state, hasReview);

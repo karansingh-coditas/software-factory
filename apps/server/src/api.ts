@@ -52,6 +52,8 @@ export interface RunDetail extends RunListItem {
   checks?: { kind: string; verdict: string }[];
   /** Checks that already failed before any change: the change was not validated against them. */
   baselineFailures?: string[];
+  /** Where this run's repository scripts ran. */
+  sandbox?: "container" | "host";
   assumptions?: TaskBrief["assumptions"];
   findings?: ReviewFinding[];
 }
@@ -61,4 +63,8 @@ export interface ServerInfo {
   provider: string;
   homeDir: string;
   maxConcurrent: number;
+  /** "container" when repository scripts run isolated; "host" when not; "refuse" when mode=container without an engine. */
+  sandbox: "container" | "host" | "refuse";
+  /** Untrusted remote sources are refused on the host unless the user ticks "trust". */
+  untrustedPolicy: "refuse" | "allow";
 }

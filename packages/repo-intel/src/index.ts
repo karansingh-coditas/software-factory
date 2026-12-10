@@ -20,6 +20,8 @@ export interface DiscoveredCommand {
   cwd: string;
   /** Extra environment variables for this command (e.g. where uv keeps the virtualenv). */
   env?: Record<string, string>;
+  /** Project stack ("node", "uv", "python", "go", ...): picks the sandbox image. */
+  stack?: string;
 }
 
 export interface ProjectInfo {
@@ -53,7 +55,10 @@ const LANG_BY_EXT: Record<string, string> = {
 };
 
 /** Paths that are vendored, generated or otherwise not worth an agent's attention. */
-const NOISE = [/(^|\/)node_modules\//, /(^|\/)(dist|build|out|target|vendor|\.next|coverage|__pycache__|\.venv|venv)\//, /\.min\.(js|css)$/, /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|go\.sum|uv\.lock)$/];
+// Other AI tools' config dirs hold instructions aimed at agents: a classic prompt-injection channel.
+// They are never indexed or put into context packs (agents may still read them explicitly, as data).
+const AGENT_CONFIG = /(^|\/)\.(pi|claude|cursor|codex|continue|windsurf|aider[\w.-]*)\//;
+const NOISE = [AGENT_CONFIG, /(^|\/)node_modules\//, /(^|\/)(dist|build|out|target|vendor|\.next|coverage|__pycache__|\.venv|venv)\//, /\.min\.(js|css)$/, /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|go\.sum|uv\.lock)$/];
 export const isNoise = (p: string) => NOISE.some((r) => r.test(p));
 
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
@@ -110,7 +115,11 @@ export function findProjectDirs(ws: string, files: string[]): string[] {
     .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
 }
 
+type Platform = "win32" | "linux" | "darwin";
+
 interface Ctx {
+  platform: Platform;
+  uv: boolean;
   ws: string;
   /** Project directory relative to the root. */
   dir: string;
@@ -171,27 +180,28 @@ function pythonProject(c: Ctx, allowLooseFiles: boolean): string | undefined {
   const ruff = /\[tool\.ruff/.test(pyproject) || existsSync(join(abs, "ruff.toml"));
   const mypy = /\[tool\.mypy/.test(pyproject) || existsSync(join(abs, "mypy.ini"));
   const where = `${prefix}${pyproject ? "pyproject.toml" : hasSetup ? "setup.py" : reqFiles[0] ?? "*.py"}`;
-  const venv = join(c.toolDir, `venv-${(c.dir || "root").replace(/[^\w.-]+/g, "_")}`);
+  const venv = (c.platform === "win32" ? join : (...p: string[]) => p.join("/"))(c.toolDir, `venv-${(c.dir || "root").replace(/[^\w.-]+/g, "_")}`);
 
-  const usesUv = (existsSync(join(abs, "uv.lock")) || /\[tool\.uv/.test(pyproject)) && hasUv();
+  const usesUv = (existsSync(join(abs, "uv.lock")) || /\[tool\.uv/.test(pyproject)) && c.uv;
   if (usesUv) {
     const frozen = existsSync(join(abs, "uv.lock")) ? " --frozen" : "";
     const env = { UV_PROJECT_ENVIRONMENT: venv, UV_LINK_MODE: "copy" };
-    c.add({ kind: "install", command: `uv sync${frozen}`, source: `${prefix}uv.lock`, env });
-    if (hasTests) c.add({ kind: "test", command: `uv run${frozen} pytest -q`, source: where, env });
-    if (ruff) c.add({ kind: "lint", command: `uv run${frozen} ruff check .`, source: where, env });
-    if (mypy) c.add({ kind: "typecheck", command: `uv run${frozen} mypy .`, source: where, env });
+    c.add({ kind: "install", command: `uv sync${frozen}`, source: `${prefix}uv.lock`, env, stack: "uv" });
+    if (hasTests) c.add({ kind: "test", command: `uv run${frozen} pytest -q`, source: where, env, stack: "uv" });
+    if (ruff) c.add({ kind: "lint", command: `uv run${frozen} ruff check .`, source: where, env, stack: "uv" });
+    if (mypy) c.add({ kind: "typecheck", command: `uv run${frozen} mypy .`, source: where, env, stack: "uv" });
     return "uv";
   }
 
-  const sysPy = process.platform === "win32" ? "python" : "python3";
+  const sysPy = c.platform === "win32" ? "python" : "python3";
   if (!hasManifest) {
     // Loose scripts with no declared dependencies: nothing to install, use the system interpreter.
     if (hasTests) c.add({ kind: "test", command: `${sysPy} -m pytest -q`, source: where });
     if (ruff) c.add({ kind: "lint", command: "ruff check .", source: where });
     return "system";
   }
-  const vpy = process.platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
+  // Inside a container the venv path is POSIX even when the factory itself runs on Windows.
+  const vpy = c.platform === "win32" ? join(venv, "Scripts", "python.exe") : [venv, "bin", "python"].join("/");
   const installs = [
     ...(pyproject || hasSetup ? ["-e ."] : []),
     ...reqFiles.map((f) => `-r ${f}`),
@@ -217,23 +227,23 @@ function otherProjects(c: Ctx): string | undefined {
   const abs = join(c.ws, c.dir);
   const prefix = c.dir ? `${c.dir}/` : "";
   if (existsSync(join(abs, "go.mod"))) {
-    c.add({ kind: "build", command: "go build ./...", source: `${prefix}go.mod` });
-    c.add({ kind: "lint", command: "go vet ./...", source: `${prefix}go.mod` });
-    c.add({ kind: "test", command: "go test ./...", source: `${prefix}go.mod` });
+    c.add({ kind: "build", command: "go build ./...", source: `${prefix}go.mod`, stack: "go" });
+    c.add({ kind: "lint", command: "go vet ./...", source: `${prefix}go.mod`, stack: "go" });
+    c.add({ kind: "test", command: "go test ./...", source: `${prefix}go.mod`, stack: "go" });
     return "go";
   }
   if (existsSync(join(abs, "Cargo.toml"))) {
-    c.add({ kind: "build", command: "cargo build", source: `${prefix}Cargo.toml` });
-    c.add({ kind: "test", command: "cargo test", source: `${prefix}Cargo.toml` });
+    c.add({ kind: "build", command: "cargo build", source: `${prefix}Cargo.toml`, stack: "rust" });
+    c.add({ kind: "test", command: "cargo test", source: `${prefix}Cargo.toml`, stack: "rust" });
     return "rust";
   }
   if (existsSync(join(abs, "pom.xml"))) {
-    c.add({ kind: "test", command: "mvn -q test", source: `${prefix}pom.xml` });
+    c.add({ kind: "test", command: "mvn -q test", source: `${prefix}pom.xml`, stack: "java" });
     return "java-maven";
   }
   if (existsSync(join(abs, "build.gradle")) || existsSync(join(abs, "build.gradle.kts"))) {
-    const gradle = existsSync(join(abs, "gradlew")) ? (process.platform === "win32" ? "gradlew.bat" : "./gradlew") : "gradle";
-    c.add({ kind: "test", command: `${gradle} test`, source: `${prefix}build.gradle` });
+    const gradle = existsSync(join(abs, "gradlew")) ? (c.platform === "win32" ? "gradlew.bat" : "./gradlew") : "gradle";
+    c.add({ kind: "test", command: `${gradle} test`, source: `${prefix}build.gradle`, stack: "java" });
     return "java-gradle";
   }
   return undefined;
@@ -250,6 +260,10 @@ function makeTargets(ws: string, add: Ctx["add"]) {
 export interface AnalyzeOptions {
   /** Where tool environments (Python venvs) live; must be OUTSIDE the workspace. Default: <ws>/../tools. */
   toolDir?: string;
+  /** Platform the commands will RUN on ("linux" inside a container). Default: this machine. */
+  platform?: Platform;
+  /** Whether uv is available where commands run (true for the uv sandbox image). Default: probe PATH. */
+  uv?: boolean;
 }
 
 export function analyzeRepo(ws: string, opts: AnalyzeOptions = {}): RepoProfile {
@@ -270,16 +284,20 @@ export function analyzeRepo(ws: string, opts: AnalyzeOptions = {}): RepoProfile 
 
   for (const dir of dirs) {
     // First source wins per kind within a project (ecosystem manifests before Makefile fallbacks).
+    let currentStack = "default";
     const add: Ctx["add"] = (cmd) => {
       const id = dir ? `${dir}:${cmd.kind}` : cmd.kind;
-      if (!commands.some((x) => x.id === id)) commands.push({ ...cmd, id, cwd: dir });
+      if (!commands.some((x) => x.id === id)) commands.push({ ...cmd, id, cwd: dir, stack: cmd.stack ?? currentStack });
     };
-    const c: Ctx = { ws, dir, files, toolDir, add };
+    const c: Ctx = { ws, dir, files, toolDir, add, platform: opts.platform ?? (process.platform as Platform), uv: opts.uv ?? hasUv() };
+    currentStack = "node";
     const node = nodeProject(c);
     if (node) projects.push({ dir, stack: "node", tool: node });
     // Loose .py files only make a Python project at the root when no sub-project claims Python.
+    currentStack = "python";
     const py = pythonProject(c, dir === "" && !subprojects.some((d) => existsSync(join(ws, d, "pyproject.toml")) || existsSync(join(ws, d, "setup.py"))));
     if (py) projects.push({ dir, stack: "python", tool: py });
+    currentStack = "default";
     const other = otherProjects(c);
     if (other) projects.push({ dir, stack: other });
     if (dir === "") makeTargets(ws, add);

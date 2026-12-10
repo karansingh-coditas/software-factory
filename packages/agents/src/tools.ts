@@ -7,7 +7,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { DiscoveredCommand } from "@factory/repo-intel";
-import { passed, runCommand, type CheckRun } from "@factory/validation";
+import { passed, runCommand, type CheckRun, type Sandbox } from "@factory/validation";
 
 export const RUN_CHECK_TOOL_NAME = "run_check";
 
@@ -26,6 +26,8 @@ export function createRunCheckTool(opts: {
   /** Pre-change results, to label failures that already existed. */
   baseline?: CheckRun;
   onRun?: (id: string, ok: boolean) => void;
+  /** Where the check runs (container or hardened host) and the tool dir it may use. */
+  exec?: { sandbox?: Sandbox; toolDir: string };
 }) {
   const checks = opts.commands.filter((c) => c.kind !== "install");
   const ids = checks.map((c) => c.id);
@@ -50,7 +52,7 @@ export function createRunCheckTool(opts: {
           isError: true,
         };
       }
-      const r = await runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000 });
+      const r = await runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000, ...opts.exec });
       const ok = passed(r);
       opts.onRun?.(cmd.id, ok);
       const before = opts.baseline?.results.find((b) => b.id === cmd.id);

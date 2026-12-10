@@ -20,22 +20,52 @@ export class GitError extends Error {
 export const PROTECTED_BRANCH_PATTERNS = [/^main$/, /^master$/, /^develop$/, /^release\//, /^HEAD$/];
 export const FACTORY_BRANCH_PREFIX = "factory/";
 
-export function git(cwd: string, args: string[], opts: { allowFailure?: boolean } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+/** A token for one clone/push. Never written anywhere: it reaches git only through the child's environment. */
+export interface GitAuth {
+  username: string;
+  token: string;
+}
+
+/**
+ * Config that makes git take credentials from this process's child environment only: the first empty
+ * `credential.helper` clears every configured helper (no fallback to the host's stored credentials), the
+ * second answers from env vars. The helper text holds variable NAMES, never the secret.
+ */
+export function authConfigArgs(): string[] {
+  return [
+    "-c", "credential.helper=",
+    "-c", "credential.helper=!f() { test \"$1\" = get || exit 0; echo \"username=$FACTORY_GIT_USERNAME\"; echo \"password=$FACTORY_GIT_TOKEN\"; }; f",
+  ];
+}
+
+export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  if (opts.auth) {
+    env.FACTORY_GIT_USERNAME = opts.auth.username;
+    env.FACTORY_GIT_TOKEN = opts.auth.token;
+  }
+  const fullArgs = opts.auth ? [...authConfigArgs(), ...args] : args;
   return new Promise((resolve, reject) => {
     execFile(
       "git",
-      args,
+      fullArgs,
       {
         cwd,
         maxBuffer: 64 * 1024 * 1024,
         windowsHide: true,
-        // Never block on an interactive credential prompt; use whatever helper the host already has.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+        // Never block on an interactive credential prompt. Without `auth`, whatever helper the host has applies.
+        env,
       },
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0;
+        // Defence in depth: a token must never surface in an error message or log.
+        if (opts.auth) {
+          stdout = stdout.split(opts.auth.token).join("***");
+          stderr = stderr.split(opts.auth.token).join("***");
+        }
         if (err && !opts.allowFailure) {
-          reject(new GitError(`git ${args[0]} failed: ${stderr.trim() || err.message}`, args, stderr));
+          const msg = opts.auth ? (err.message.split(opts.auth.token).join("***")) : err.message;
+          reject(new GitError(`git ${args[0]} failed: ${stderr.trim() || msg}`, args, stderr));
           return;
         }
         resolve({ stdout, stderr, code });
@@ -52,11 +82,12 @@ export function assertSafeSource(source: string): void {
   if (/^ext::/i.test(source)) throw new GitError("The ext:: transport is not allowed", [], "");
 }
 
-export async function cloneRepo(source: string, dest: string): Promise<void> {
+export async function cloneRepo(source: string, dest: string, auth?: GitAuth): Promise<void> {
   assertSafeSource(source);
+  if (/^[a-z]+:\/\/[^/]*@/i.test(source)) throw new GitError("Do not put credentials in the repository URL; store them with `factory credentials add`.", [], "");
   // core.autocrlf=false: the workspace holds the repository's exact bytes on every OS, so diffs, snapshots
   // and agent edits never pick up host-dependent line-ending conversions (.gitattributes still applies).
-  await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest]);
+  await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest], auth ? { auth } : {});
 }
 
 export interface GitState {
@@ -322,8 +353,8 @@ export async function commitsBetween(ws: string, base: string, head: string): Pr
 }
 
 /** Remote branch head, or null if the branch does not exist on the remote. */
-export async function remoteBranchHead(ws: string, remote: string, branch: string): Promise<string | null> {
-  const r = await git(ws, ["ls-remote", "--heads", remote, `refs/heads/${branch}`], { allowFailure: true });
+export async function remoteBranchHead(ws: string, remote: string, branch: string, auth?: GitAuth): Promise<string | null> {
+  const r = await git(ws, ["ls-remote", "--heads", remote, `refs/heads/${branch}`], { allowFailure: true, ...(auth ? { auth } : {}) });
   if (r.code !== 0) throw new GitError(`Cannot reach remote ${remote}: ${r.stderr.trim()}`, [], r.stderr);
   return r.stdout.trim().split(/\s+/)[0] || null;
 }
@@ -332,12 +363,12 @@ export async function remoteBranchHead(ws: string, remote: string, branch: strin
  * Low-level push of exactly one branch with an explicit refspec and no force. Callers MUST run the
  * pre-push guard first (orchestrator/push.ts); this function only refuses the obviously unsafe.
  */
-export async function pushBranchUnguarded(ws: string, remote: string, branch: string, defaultBranch: string | null): Promise<string> {
+export async function pushBranchUnguarded(ws: string, remote: string, branch: string, defaultBranch: string | null, auth?: GitAuth): Promise<string> {
   if (!branch.startsWith(FACTORY_BRANCH_PREFIX) || isProtectedBranch(branch, defaultBranch)) {
     throw new GitError(`Refusing to push "${branch}"`, [], "");
   }
   // No --no-verify: the user's own pre-push hooks (e.g. via a global core.hooksPath) still apply.
-  const r = await git(ws, ["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+  const r = await git(ws, ["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`], auth ? { auth } : {});
   return `${r.stdout}${r.stderr}`.trim();
 }
 

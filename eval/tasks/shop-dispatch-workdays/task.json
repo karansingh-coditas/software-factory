@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "bugfix",
+  "oracle": "node --test",
+  "goldFiles": ["src/services/orderService.js", "src/util/dates.js"],
+  "task": "The warehouse only works Monday to Friday, but orders placed on a Friday, Saturday or Sunday are given a weekend dispatch date. The dispatch date must be the next working day (Monday to Friday) after the day the order is placed."
+}

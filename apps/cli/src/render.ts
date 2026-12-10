@@ -3,7 +3,7 @@ import type { RunEvent, RunResult } from "@factory/orchestrator";
 
 const STAGE_LABEL: Record<string, string> = {
   prepare: "Prepare", analyze: "Analyze", triage: "Triage", branch: "Branch",
-  implement: "Implement", validate: "Validate", hygiene: "Hygiene", commit: "Commit",
+  explore: "Explore", implement: "Implement", validate: "Validate", hygiene: "Hygiene", commit: "Commit",
 };
 
 function toolSummary(name: string, args: unknown): string {

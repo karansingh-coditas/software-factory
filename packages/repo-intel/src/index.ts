@@ -195,3 +195,8 @@ export function fileSize(ws: string, rel: string): number {
     return -1;
   }
 }
+
+export * from "./symbols.ts";
+export * from "./repomap.ts";
+export * from "./conventions.ts";
+export * from "./lexical.ts";

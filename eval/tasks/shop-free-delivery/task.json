@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "oracle": "node --test",
+  "goldFiles": ["src/services/pricing.js", "src/services/shipping.js"],
+  "task": "Customers complain they pay a delivery fee even on large purchases. Orders whose merchandise total after discounts is 50.00 or more must not be charged for delivery; smaller orders keep paying the normal fee."
+}

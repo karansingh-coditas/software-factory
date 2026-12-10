@@ -10,14 +10,21 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { TaskBrief, UnitResult } from "@factory/core";
 import {
+  buildContextPack,
+  buildRepoKnowledge,
+  buildRepoMapText,
   createRunCheckTool,
+  explorerSpec,
   implementerSpec,
-  renderContext,
+  renderContextPack,
+  renderExplorePrompt,
   renderFixPrompt,
   renderImplementPrompt,
+  renderContext,
   renderTriagePrompt,
   selectContext,
   triageSpec,
+  type ExplorationResult,
 } from "@factory/agents";
 import {
   cloneRepo,
@@ -31,7 +38,7 @@ import {
   type CommitIdentity,
 } from "@factory/git";
 import { invokeWithRetry, type AgentEvent, type AgentOutcome, type FactoryPiRuntime, type RateLimitPolicy } from "@factory/pi-runtime";
-import { analyzeRepo, commandFor, isTestFile, type RepoProfile } from "@factory/repo-intel";
+import { analyzeRepo, commandFor, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import {
   checkDiffHygiene,
   compareToBaseline,
@@ -44,7 +51,7 @@ import {
   type ValidationVerdict,
 } from "@factory/validation";
 
-export type Stage = "prepare" | "analyze" | "triage" | "branch" | "implement" | "validate" | "hygiene" | "commit";
+export type Stage = "prepare" | "analyze" | "triage" | "branch" | "explore" | "implement" | "validate" | "hygiene" | "commit";
 
 export type RunEvent =
   | { type: "stage"; stage: Stage; status: "start" | "done" | "failed"; detail?: string }
@@ -89,6 +96,14 @@ export interface RunOptions {
   checkTimeoutMs?: number;
   installTimeoutMs?: number;
   rateLimit?: RateLimitPolicy;
+  /**
+   * When to run the Explorer agent. "auto" (default): only when the indexed source is larger than the
+   * context budget — if everything fits, the implementer can see it all and exploration only adds cost
+   * (measured: +34% tokens, no pass-rate gain on node-shop).
+   */
+  explorer?: "auto" | "always" | "never";
+  /** "p2" (default): map-ranked pack + Explorer. "p1": keyword selection only — kept for A/B evaluation. */
+  contextStrategy?: "p1" | "p2";
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
 }
@@ -194,6 +209,15 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     const baseline = await runChecks(checks, { cwd: ws, timeoutMs: checkTimeoutMs, logDir: logs, label: "baseline", knownSecrets: secrets });
     save("baseline.json", baseline);
     emitChecks("baseline", baseline);
+    const rk = await buildRepoKnowledge(ws, profile, join(opts.rt.config.homeDir, "cache", "symbols"));
+    save("repo_knowledge.json", {
+      indexed: rk.index.files.size,
+      stats: rk.index.stats,
+      definitions: [...rk.index.files.values()].reduce((n, f) => n + f.defs.length, 0),
+      edges: [...rk.graph.out.values()].reduce((n, m) => n + m.size, 0),
+      conventions: rk.conventions.facts,
+    });
+    emit({ type: "info", message: `indexed ${rk.index.files.size} source files (${rk.index.stats.parsed} parsed, ${rk.index.stats.cached} cached); ${rk.conventions.facts.length} conventions detected` });
     emit({ type: "stage", stage: "analyze", status: "done" });
 
     // ── CLARIFYING ───────────────────────────────────────────────────────────
@@ -227,8 +251,65 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       knownSecrets: secrets,
       onRun: (kind, ok) => emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
     });
-    const context = selectContext(ws, profile, `${opts.task}\n${brief.summary}\n${brief.requirements.map((r) => r.text).join("\n")}`, contextBudgetChars(opts.rt.config.llm.contextWindow));
-    save("context_pack.json", { files: context.files.map((f) => ({ path: f.path, score: f.score })), omitted: context.omitted, chars: context.chars });
+    const query = `${opts.task}\n${brief.summary}\n${brief.requirements.map((r) => r.text).join("\n")}`;
+    const budget = contextBudgetChars(opts.rt.config.llm.contextWindow);
+
+    // ── EXPLORING (larger repos): find where the change belongs before implementing ──
+    let exploration: ExplorationResult | undefined;
+    const p1 = opts.contextStrategy === "p1";
+    const sourceChars = [...rk.index.files.keys()].reduce((n, p) => n + Math.max(0, fileSize(ws, p)), 0);
+    const explorerMode = opts.explorer ?? "auto";
+    const shouldExplore = explorerMode === "always" || (explorerMode === "auto" && sourceChars > budget);
+    if (!p1 && explorerMode === "auto" && !shouldExplore) {
+      emit({ type: "info", message: `source (${Math.round(sourceChars / 1000)}k chars) fits the context budget (${Math.round(budget / 1000)}k): skipping exploration` });
+    }
+    if (!p1 && shouldExplore) {
+      emit({ type: "stage", stage: "explore", status: "start" });
+      const map = buildRepoMapText(rk, query, Math.floor(budget * 0.6));
+      const explore = track(
+        await invokeWithRetry(
+          opts.rt,
+          explorerSpec(ws),
+          { prompt: renderExplorePrompt({ task: opts.task, brief, map: map.text, conventions: renderConventions(rk.conventions) }), workspaceDir: ws, sessionDir: sessions, ...(opts.signal ? { signal: opts.signal } : {}) },
+          agentOpts,
+        ),
+      );
+      if (explore.ok) {
+        exploration = explore.value;
+        save("exploration.json", exploration);
+        emit({ type: "stage", stage: "explore", status: "done", detail: `targets: ${exploration.targetFiles.map((t) => t.path).join(", ") || "(new files only)"}` });
+      } else {
+        // Exploration is an aid, not a gate: continue with deterministic context.
+        emit({ type: "stage", stage: "explore", status: "failed", detail: `${explore.reason}${explore.error ? `: ${explore.error}` : ""}; continuing without it` });
+      }
+    }
+
+    const pack = buildContextPack(ws, rk, {
+      query,
+      budgetChars: budget,
+      targets: exploration?.targetFiles.map((t) => t.path) ?? [],
+      related: exploration?.relatedFiles.map((t) => t.path) ?? [],
+    });
+    // P1 strategy (keyword selection, no exploration) is kept for A/B evaluation only.
+    const p1Context = p1 ? selectContext(ws, profile, query, budget) : undefined;
+    const contextText = p1Context ? renderContext(p1Context) : renderContextPack(pack);
+    const contextFiles = p1Context ? p1Context.files.map((f) => f.path) : pack.files.map((f) => f.path);
+    save("context_pack.json", {
+      strategy: p1 ? "p1" : "p2",
+      chars: p1Context ? p1Context.chars : pack.chars,
+      files: p1Context
+        ? p1Context.files.map((f) => ({ path: f.path, origin: "ranked", sliced: false, chars: f.content.length }))
+        : pack.files.map((f) => ({ path: f.path, origin: f.origin, sliced: f.sliced, chars: f.content.length })),
+      mapFiles: p1Context ? [] : pack.mapFiles,
+      seeds: p1Context ? [] : pack.seeds,
+    });
+    const explorerNotes = exploration
+      ? [
+          `Files to change: ${exploration.targetFiles.map((t) => `${t.path} (${t.reason})`).join("; ") || "none"}`,
+          exploration.newFiles.length ? `Files to create: ${exploration.newFiles.map((t) => `${t.path} (${t.reason})`).join("; ")}` : "",
+          exploration.notes ? `Notes: ${exploration.notes}` : "",
+        ].filter(Boolean).join("\n")
+      : undefined;
 
     const maxFix = opts.maxFixAttempts ?? 2;
     let verdict: ValidationVerdict | undefined;
@@ -239,8 +320,8 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       const isFix = attempt > 0;
       emit({ type: "stage", stage: "implement", status: "start", detail: isFix ? `fix attempt ${attempt}` : "initial implementation" });
       const prompt = isFix
-        ? renderFixPrompt({ brief, failures: current!.results.filter((r) => verdict!.newFailures.some((f) => f.kind === r.kind)), attempt })
-        : renderImplementPrompt({ task: opts.task, brief, profile, context: renderContext(context), checkKinds: checks.map((c) => c.kind) });
+        ? renderFixPrompt({ brief, failures: current!.results.filter((r) => verdict!.newFailures.some((f) => f.kind === r.kind)), attempt, files: contextFiles })
+        : renderImplementPrompt({ task: opts.task, brief, profile, context: contextText, checkKinds: checks.map((c) => c.kind), ...(explorerNotes ? { explorerNotes } : {}) });
       const impl = track(
         await invokeWithRetry(opts.rt, implementerSpec, { prompt, workspaceDir: ws, sessionDir: sessions, customTools: [runCheckTool], ...(opts.signal ? { signal: opts.signal } : {}) }, agentOpts),
       );

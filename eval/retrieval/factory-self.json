@@ -1,0 +1,19 @@
+{
+  "description": "Retrieval benchmark on this repository's own source: issue-style queries with the files a fix must see. Deterministic; no LLM.",
+  "include": ["packages/", "apps/"],
+  "exclude": ["/test/"],
+  "queries": [
+    { "q": "Commits on a protected branch must be refused, even when someone calls the commit helper directly.", "gold": ["packages/git/src/index.ts"] },
+    { "q": "When the model provider says we exceeded our quota we should wait longer before trying again.", "gold": ["packages/pi-runtime/src/retry.ts", "packages/pi-runtime/src/errors.ts"] },
+    { "q": "Agents can read files outside the repository by following symbolic links.", "gold": ["packages/pi-runtime/src/policy.ts"] },
+    { "q": "API keys leak into the tool output that is shown to the model.", "gold": ["packages/pi-runtime/src/redact.ts", "packages/pi-runtime/src/guard.ts"] },
+    { "q": "Python projects managed with poetry are not detected and their tests never run.", "gold": ["packages/repo-intel/src/index.ts"] },
+    { "q": "The generated commit subject line is sometimes longer than 72 characters.", "gold": ["packages/orchestrator/src/run.ts"] },
+    { "q": "When Gemini complains about missing thought signatures the qualification command should tell users to switch to the native API.", "gold": ["apps/cli/src/qualify.ts", "packages/config/src/env.ts"] },
+    { "q": "Test commands that hang forever are never killed and the run gets stuck.", "gold": ["packages/validation/src/index.ts"] },
+    { "q": "The explorer sometimes answers with paths that do not exist in the repository.", "gold": ["packages/agents/src/explorer.ts"] },
+    { "q": "Large files should be cut down to the relevant functions before they are shown to the implementer.", "gold": ["packages/repo-intel/src/repomap.ts", "packages/agents/src/contextpack.ts"] },
+    { "q": "Repositories that use pnpm should install with a frozen lockfile.", "gold": ["packages/repo-intel/src/index.ts"] },
+    { "q": "The progress output in the terminal should show which file an agent is reading.", "gold": ["apps/cli/src/render.ts"] }
+  ]
+}

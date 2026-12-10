@@ -14,7 +14,8 @@ import { parseArgs } from "node:util";
 import { ConfigError, loadConfig, readEnvFile, writePiAgentDir } from "@factory/config";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
 import { runTask } from "@factory/orchestrator";
-import { checkOracles, loadTasks, runEval } from "./eval.ts";
+import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
+import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
 
@@ -22,7 +23,10 @@ const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../eva
 
 const USAGE = `Usage:
   factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--env <path>]
-  factory eval [--task <id,...>] [--check-oracles] [--env <path>]
+  factory eval [--task <id,...>] [--context p1|p2] [--check-oracles] [--retrieval] [--env <path>]
+
+  --context p1|p2     context strategy for A/B comparison (default p2: repo map + Explorer)
+  --retrieval         deterministic retrieval benchmark (no LLM): keyword vs map recall of gold files
   factory config:generate [--env <path>]
   factory models:qualify  [--env <path>] [--trials <n>] [--probe <id,...>]
                           [--delay <seconds>] [--rate-limit-wait <seconds>]
@@ -52,6 +56,8 @@ async function main(argv: string[]): Promise<number> {
       task: { type: "string" },
       "task-file": { type: "string" },
       "check-oracles": { type: "boolean" },
+      retrieval: { type: "boolean" },
+      context: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -96,6 +102,19 @@ async function main(argv: string[]): Promise<number> {
     case "eval": {
       const ids = values.task?.split(",").map((s) => s.trim()).filter(Boolean);
       const tasks = loadTasks(EVAL_ROOT, ids);
+      if (values.retrieval) {
+        console.log("Fixture tasks with gold files:");
+        const rows = await contextRecall(EVAL_ROOT, tasks, [8000, 40000]);
+        for (const b of [8000, 40000]) {
+          for (const s of ["keyword", "map"] as const) {
+            const rs = rows.filter((r) => r.budgetChars === b && r.strategy === s);
+            if (rs.length) console.log(`  budget ${String(b).padStart(5)}  ${s.padEnd(8)} mean recall ${((rs.reduce((a, r) => a + r.recall, 0) / rs.length) * 100).toFixed(0)}%`);
+          }
+        }
+        console.log("\nThis repository's own source (eval/retrieval/factory-self.json):");
+        console.log(summarize(await runRetrievalBenchmark(resolve(EVAL_ROOT, ".."), join(EVAL_ROOT, "retrieval", "factory-self.json"), [8000, 40000])).replace(/^/gm, "  "));
+        return 0;
+      }
       if (values["check-oracles"]) {
         const checks = await checkOracles(EVAL_ROOT, tasks);
         for (const c of checks) console.log(`  ${c.failsOnBaseline ? "ok " : "BAD"} ${c.id}${c.failsOnBaseline ? "" : " — hidden tests already pass on the untouched fixture"}`);
@@ -103,8 +122,11 @@ async function main(argv: string[]): Promise<number> {
       }
       const rt = await createFactoryPiRuntime(config);
       console.log(`Eval: ${tasks.length} task(s) with ${config.llm.provider}/${config.llm.modelId}\n`);
+      const strategy = values.context ?? "p2";
+      if (strategy !== "p1" && strategy !== "p2") throw new Error("--context must be p1 or p2");
       const report = await runEval(rt, EVAL_ROOT, tasks, {
         rateLimit,
+        contextStrategy: strategy,
         onEvent: (t, e) => {
           if (e.type === "stage" || e.type === "warn" || e.type === "rate_limited") {
             const line = renderEvent(e, `  [${t.id}] `);
@@ -114,7 +136,12 @@ async function main(argv: string[]): Promise<number> {
         onResult: (r) => console.log(`${r.passed ? "PASS" : "FAIL"} ${r.id} (${(r.durationMs / 1000).toFixed(0)}s, ${r.agentCalls} calls) — ${r.reason.split("\n")[0]}\n`),
       });
       console.log(`\nPass rate: ${report.results.filter((r) => r.passed).length}/${report.results.length} (${(report.passRate * 100).toFixed(0)}%)`);
-      for (const r of report.results) console.log(`  ${r.passed ? "✓" : "✗"} ${r.id.padEnd(18)} ${r.status.padEnd(18)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${String(r.inputTokens).padStart(7)} in  ${String(r.outputTokens).padStart(6)} out`);
+      for (const r of report.results) {
+        const recall = r.contextRecall === null ? "" : `  context ${(r.contextRecall * 100).toFixed(0).padStart(3)}%${r.contextMissed ? ` (missed ${r.contextMissed.join(", ")})` : ""}`;
+        console.log(`  ${r.passed ? "✓" : "✗"} ${r.id.padEnd(22)} ${r.status.padEnd(18)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${String(r.inputTokens).padStart(7)} in  ${String(r.outputTokens).padStart(6)} out${recall}`);
+      }
+      const withGold = report.results.filter((r) => r.contextRecall !== null);
+      if (withGold.length) console.log(`\nMean context recall (${report.contextStrategy}): ${((withGold.reduce((a, r) => a + r.contextRecall!, 0) / withGold.length) * 100).toFixed(0)}%`);
       return report.passRate === 1 ? 0 : 3;
     }
     case "config:generate": {

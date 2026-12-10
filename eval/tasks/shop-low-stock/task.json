@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "oracle": "node --test",
+  "goldFiles": ["src/services/orderService.js", "src/services/inventoryService.js", "src/services/notifier.js"],
+  "task": "Warehouse staff want a heads-up before products run out. After an order is placed, for every product in that order whose remaining stock is below 5 units, send a 'low_stock' notification with the payload { sku, remaining }. It must come after the existing 'order_placed' notification."
+}

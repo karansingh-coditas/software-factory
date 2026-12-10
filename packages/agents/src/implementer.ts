@@ -39,6 +39,8 @@ export function renderImplementPrompt(args: {
   profile: RepoProfile;
   context: string;
   checkKinds: string[];
+  /** Where the Explorer agent says the change belongs. */
+  explorerNotes?: string;
 }): string {
   return `## Original request
 ${args.task.trim()}
@@ -50,14 +52,13 @@ ${renderBrief(args.brief)}
 ${renderRepoSummary(args.profile, 60)}
 
 Checks you can run with run_check: ${args.checkKinds.length ? args.checkKinds.join(", ") : "none (no checks were discovered)"}
-
-## Relevant files
+${args.explorerNotes ? `\n## Where to make the change (from exploration)\n${args.explorerNotes}\n` : ""}
 ${args.context}
 
 Implement the task now.`;
 }
 
-export function renderFixPrompt(args: { brief: TaskBrief; failures: CommandResult[]; attempt: number }): string {
+export function renderFixPrompt(args: { brief: TaskBrief; failures: CommandResult[]; attempt: number; files?: string[] }): string {
   const blocks = args.failures
     .map((f) => `### ${f.kind}: \`${f.command}\` (exit ${f.timedOut ? "timeout" : f.exitCode})\n\`\`\`\n${f.outputTail.slice(-3500)}\n\`\`\``)
     .join("\n\n");
@@ -68,5 +69,5 @@ ${blocks}
 ## Task brief (unchanged)
 ${renderBrief(args.brief)}
 
-Fix the failures while keeping every requirement satisfied. Read the failing files first. Run the checks again with run_check, then call submit_result. (Fix attempt ${args.attempt}.)`;
+${args.files?.length ? `Files involved in this task: ${args.files.join(", ")}\n\n` : ""}Fix the failures while keeping every requirement satisfied. Read the failing files first. Run the checks again with run_check, then call submit_result. (Fix attempt ${args.attempt}.)`;
 }

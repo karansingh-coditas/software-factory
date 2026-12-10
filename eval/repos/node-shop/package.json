@@ -1,0 +1,10 @@
+{
+  "name": "node-shop",
+  "version": "3.4.0",
+  "description": "A small in-memory shop backend",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test"
+  }
+}

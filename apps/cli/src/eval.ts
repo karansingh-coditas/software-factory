@@ -10,7 +10,9 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildContextPack, buildRepoKnowledge, selectContext } from "@factory/agents";
 import { git } from "@factory/git";
+import { analyzeRepo } from "@factory/repo-intel";
 import { runTask, type RunEvent, type RunResult } from "@factory/orchestrator";
 import type { FactoryPiRuntime, RateLimitPolicy } from "@factory/pi-runtime";
 import { passed, runCommand } from "@factory/validation";
@@ -22,6 +24,46 @@ export interface EvalTask {
   task: string;
   oracle: string;
   dir: string;
+  /** Files a correct solution must see (for context-recall measurement). */
+  goldFiles?: string[];
+}
+
+export interface ContextRecallRow {
+  id: string;
+  budgetChars: number;
+  strategy: "keyword" | "map";
+  recall: number;
+  goldFound: string[];
+  goldMissed: string[];
+  files: number;
+  chars: number;
+}
+
+const recallOf = (gold: string[], got: string[]) => {
+  const found = gold.filter((g) => got.includes(g));
+  return { recall: gold.length ? found.length / gold.length : 1, goldFound: found, goldMissed: gold.filter((g) => !got.includes(g)) };
+};
+
+/**
+ * Deterministic retrieval comparison (no LLM): which gold files land in the code section of the
+ * context for the raw task text, using P1 keyword selection vs the P2 map-ranked pack.
+ */
+export async function contextRecall(evalRoot: string, tasks: EvalTask[], budgets: number[]): Promise<ContextRecallRow[]> {
+  const rows: ContextRecallRow[] = [];
+  for (const t of tasks.filter((x) => x.goldFiles?.length)) {
+    const ws = await materializeFixture(evalRoot, t.repo);
+    const profile = analyzeRepo(ws);
+    const rk = await buildRepoKnowledge(ws, profile);
+    for (const budget of budgets) {
+      const kw = selectContext(ws, profile, t.task, budget);
+      const kwFiles = kw.files.map((f) => f.path);
+      rows.push({ id: t.id, budgetChars: budget, strategy: "keyword", ...recallOf(t.goldFiles!, kwFiles), files: kwFiles.length, chars: kw.chars });
+      const pack = buildContextPack(ws, rk, { query: t.task, budgetChars: budget });
+      const packFiles = pack.files.map((f) => f.path);
+      rows.push({ id: t.id, budgetChars: budget, strategy: "map", ...recallOf(t.goldFiles!, packFiles), files: packFiles.length, chars: pack.chars });
+    }
+  }
+  return rows;
 }
 
 export function loadTasks(evalRoot: string, ids?: string[]): EvalTask[] {
@@ -50,6 +92,19 @@ export async function materializeFixture(evalRoot: string, repo: string): Promis
   await git(dest, ["add", "-A"]);
   await git(dest, ["-c", "user.name=Eval Fixture", "-c", "user.email=eval@localhost", "commit", "-q", "-m", "Initial fixture"]);
   return dest;
+}
+
+/** Gold files vs the files actually placed in the implementer's context for a run. */
+function contextRecallOf(t: EvalTask, runDir: string): { contextRecall: number | null; contextMissed?: string[] } {
+  if (!t.goldFiles?.length) return { contextRecall: null };
+  try {
+    const pack = JSON.parse(readFileSync(join(runDir, "artifacts", "context_pack.json"), "utf8")) as { files: { path: string }[] };
+    const shown = pack.files.map((f) => f.path);
+    const missed = t.goldFiles.filter((g) => !shown.includes(g));
+    return { contextRecall: (t.goldFiles.length - missed.length) / t.goldFiles.length, ...(missed.length ? { contextMissed: missed } : {}) };
+  } catch {
+    return { contextRecall: 0, contextMissed: t.goldFiles };
+  }
 }
 
 async function runOracle(task: EvalTask, workspace: string): Promise<{ ok: boolean; output: string }> {
@@ -82,11 +137,15 @@ export interface EvalTaskResult {
   branch?: string;
   commitSha?: string;
   runDir: string;
+  /** Share of gold files the implementer was shown (null when the task defines none). */
+  contextRecall: number | null;
+  contextMissed?: string[];
 }
 
 export interface EvalReport {
   startedAt: string;
   model: string;
+  contextStrategy: "p1" | "p2";
   results: EvalTaskResult[];
   passRate: number;
 }
@@ -95,7 +154,7 @@ export async function runEval(
   rt: FactoryPiRuntime,
   evalRoot: string,
   tasks: EvalTask[],
-  opts: { onEvent?: (task: EvalTask, e: RunEvent) => void; onResult?: (r: EvalTaskResult) => void; rateLimit?: RateLimitPolicy } = {},
+  opts: { onEvent?: (task: EvalTask, e: RunEvent) => void; onResult?: (r: EvalTaskResult) => void; rateLimit?: RateLimitPolicy; contextStrategy?: "p1" | "p2" } = {},
 ): Promise<EvalReport> {
   const startedAt = new Date().toISOString();
   const results: EvalTaskResult[] = [];
@@ -106,6 +165,7 @@ export async function runEval(
       task: t.task,
       rt,
       ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
+      ...(opts.contextStrategy ? { contextStrategy: opts.contextStrategy } : {}),
       onEvent: (e) => opts.onEvent?.(t, e),
     });
 
@@ -140,6 +200,7 @@ export async function runEval(
       ...(run.branch ? { branch: run.branch } : {}),
       ...(run.commitSha ? { commitSha: run.commitSha } : {}),
       runDir: run.runDir,
+      ...contextRecallOf(t, run.runDir),
     };
     results.push(r);
     opts.onResult?.(r);
@@ -147,6 +208,7 @@ export async function runEval(
   const report: EvalReport = {
     startedAt,
     model: `${rt.config.llm.provider}/${rt.config.llm.modelId}`,
+    contextStrategy: opts.contextStrategy ?? "p2",
     results,
     passRate: results.length ? results.filter((r) => r.passed).length / results.length : 0,
   };

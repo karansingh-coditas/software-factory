@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "bugfix",
+  "oracle": "node --test",
+  "goldFiles": ["src/services/discounts.js"],
+  "task": "Expired promo codes are still accepted at checkout. A code must be rejected with the error message 'Coupon expired' when today's date is after its expiry date. On the expiry date itself the code is still valid."
+}

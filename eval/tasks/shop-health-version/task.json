@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "oracle": "node --test",
+  "goldFiles": ["src/http/handlers/health.js"],
+  "task": "Monitoring needs to know which build is running. The GET /health response body must also include `version`: the version string from package.json. Read it from package.json rather than hard-coding it."
+}

@@ -1,0 +1,3 @@
+export function healthHandler() {
+  return { status: 200, body: { ok: true } };
+}

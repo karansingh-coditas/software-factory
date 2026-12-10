@@ -28,7 +28,7 @@ const BRIEF = {
 const FIX_EDIT = { path: "src/strings.js", edits: [{ oldText: '.replace(/^-/, "");', newText: '.replace(/^-+|-+$/g, "");' }] };
 
 interface Conversation {
-  role: "triage" | "implementer";
+  role: "triage" | "explorer" | "implementer";
   toolResults: string[];
   lastUser: string;
   req: RecordedRequest;
@@ -41,7 +41,8 @@ function parse(req: RecordedRequest): Conversation {
   // Tool results since the latest user message only: each prompt (incl. fix prompts) starts a fresh exchange.
   const lastUserIdx = msgs.map((m) => m.role).lastIndexOf("user");
   const toolResults = msgs.slice(lastUserIdx).filter((m) => m.role === "tool").map((m) => textOf(m.content));
-  return { role: system.includes("Triage agent") ? "triage" : "implementer", toolResults, lastUser: users.at(-1) ?? "", req };
+  const role = system.includes("Triage agent") ? "triage" : system.includes("Explorer agent") ? "explorer" : "implementer";
+  return { role, toolResults, lastUser: users.at(-1) ?? "", req };
 }
 
 const submit = (args: unknown): MockTurn => ({ toolCalls: [{ name: "submit_result", args }] });
@@ -61,11 +62,11 @@ afterEach(async () => {
   mock = undefined;
 });
 
-async function setup(script: (c: Conversation) => MockTurn) {
+async function setup(script: (c: Conversation) => MockTurn, fixture = "node-strings") {
   mock = await startMockLlm((req) => script(parse(req)));
   const home = mkdtempSync(join(tmpdir(), "sf-run-"));
   const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0" }));
-  const source = await materializeFixture(EVAL_ROOT, "node-strings");
+  const source = await materializeFixture(EVAL_ROOT, fixture);
   const mainBefore = (await git(source, ["rev-parse", "main"])).stdout.trim();
   const events: RunEvent[] = [];
   return { rt, source, mainBefore, events, onEvent: (e: RunEvent) => events.push(e) };
@@ -76,7 +77,7 @@ async function hiddenTestsPass(workspace: string) {
   return passed(await runCommand({ kind: "test", command: "node --test", source: "oracle" }, { cwd: workspace, timeoutMs: 60_000 }));
 }
 
-describe("runTask (end-to-end against a scripted model)", () => {
+describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, () => {
   it("clones, triages, implements, validates and commits on a factory branch", async () => {
     const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
     const r = await runTask({ source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
@@ -164,6 +165,71 @@ describe("runTask (end-to-end against a scripted model)", () => {
     const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : unit([], "blocked")));
     const r = await runTask({ source: s.source, task: TASK, rt: s.rt });
     expect(r.status).toBe("no_changes");
+  });
+
+  it("explores larger repos first and seeds the implementer's context with the explorer's targets", async () => {
+    const vipBrief = { ...BRIEF, summary: "Raise the VIP discount to 10%", requirements: [{ id: "R1", text: "VIP customers get 10% off merchandise", source: "user" }] };
+    let explorerAttempts = 0;
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit(vipBrief);
+      if (c.role === "explorer") {
+        explorerAttempts++;
+        // First answer uses a wrong path; the factory must reject it and the agent corrects itself.
+        const target = c.toolResults.length === 0 ? "config.js" : "src/config.js";
+        return submit({ targetFiles: [{ path: target, reason: "VIP_DISCOUNT_RATE lives here" }], relatedFiles: [{ path: "src/services/discounts.js", reason: "uses the rate" }], newFiles: [], notes: "Change the constant only." });
+      }
+      if (c.toolResults.length === 0) return { toolCalls: [{ name: "edit", args: { path: "src/config.js", edits: [{ oldText: "VIP_DISCOUNT_RATE = 0.01", newText: "VIP_DISCOUNT_RATE = 0.1" }] } }] };
+      return unit(["src/config.js"]);
+    }, "node-shop");
+    const r = await runTask({ source: s.source, task: "VIP customers should get 10% off, but they only get 1%.", rt: s.rt, explorer: "always", onEvent: s.onEvent });
+
+    expect(r.status, r.error).toBe("committed");
+    expect(explorerAttempts).toBe(2);
+    expect(s.events.some((e) => e.type === "stage" && e.stage === "explore" && e.status === "done" && e.detail === "targets: src/config.js")).toBe(true);
+    const pack = JSON.parse(readFileSync(join(r.runDir, "artifacts", "context_pack.json"), "utf8"));
+    expect(pack.files[0]).toMatchObject({ path: "src/config.js", origin: "target" });
+    expect(pack.files.map((f: { path: string }) => f.path)).toContain("src/services/discounts.js");
+    const implPrompt = mock!.requests.map((q) => parse(q)).find((c) => c.role === "implementer")!.lastUser;
+    expect(implPrompt).toMatch(/Where to make the change[\s\S]*src\/config\.js \(VIP_DISCOUNT_RATE lives here\)/);
+    expect(implPrompt).toMatch(/## Conventions in this repository[\s\S]*ES modules/);
+    const knowledge = JSON.parse(readFileSync(join(r.runDir, "artifacts", "repo_knowledge.json"), "utf8"));
+    expect(knowledge.indexed).toBeGreaterThan(25);
+
+    cpSync(join(EVAL_ROOT, "tasks", "shop-vip-rate", "hidden"), r.workspaceDir, { recursive: true });
+    expect(passed(await runCommand({ kind: "test", command: "node --test", source: "oracle" }, { cwd: r.workspaceDir, timeoutMs: 60_000 }))).toBe(true);
+  });
+
+  it("explorer 'auto' skips exploration when the source fits the budget, and explores when it does not", async () => {
+    const script = (c: Conversation): MockTurn => {
+      if (c.role === "triage") return submit(BRIEF);
+      if (c.role === "explorer") return submit({ targetFiles: [{ path: "src/config.js", reason: "rate" }], relatedFiles: [], newFiles: [], notes: "" });
+      return unit([], "blocked");
+    };
+    const roomy = await setup(script, "node-shop");
+    await runTask({ source: roomy.source, task: "VIP customers should get 10% off.", rt: roomy.rt, onEvent: roomy.onEvent });
+    expect(roomy.events.some((e) => e.type === "stage" && e.stage === "explore")).toBe(false);
+    expect(roomy.events.some((e) => e.type === "info" && /fits the context budget/.test(e.message))).toBe(true);
+    await mock!.close();
+
+    // Same repo, model with a small context window: the source no longer fits, so the Explorer runs.
+    mock = await startMockLlm((req) => script(parse(req)));
+    const home = mkdtempSync(join(tmpdir(), "sf-run-"));
+    const smallRt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "sk-run-test-key-0123456789", LLM_MODEL_ID: "m", FACTORY_HOME: home, LLM_RETRY_MAX: "0", LLM_CONTEXT_WINDOW: "8192", LLM_MAX_TOKENS: "2048" }));
+    const events: RunEvent[] = [];
+    await runTask({ source: await materializeFixture(EVAL_ROOT, "node-shop"), task: "VIP customers should get 10% off.", rt: smallRt, onEvent: (e) => events.push(e) });
+    expect(events.some((e) => e.type === "stage" && e.stage === "explore" && e.status === "done")).toBe(true);
+  });
+
+  it("the p1 strategy (for A/B evaluation) skips exploration and uses keyword context", async () => {
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit(BRIEF);
+      if (c.role === "explorer") throw new Error("explorer must not run under p1");
+      return unit([], "blocked");
+    }, "node-shop");
+    const r = await runTask({ source: s.source, task: "VIP customers should get 10% off.", rt: s.rt, contextStrategy: "p1" });
+    expect(r.status).toBe("no_changes");
+    expect(s.events.some((e) => e.type === "stage" && e.stage === "explore")).toBe(false);
+    expect(JSON.parse(readFileSync(join(r.runDir, "artifacts", "context_pack.json"), "utf8")).strategy).toBe("p1");
   });
 
   it("refuses to commit a diff that contains a credential", async () => {

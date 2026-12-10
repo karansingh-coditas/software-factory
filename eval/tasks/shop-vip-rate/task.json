@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "bugfix",
+  "oracle": "node --test",
+  "goldFiles": ["src/config.js", "src/services/discounts.js"],
+  "task": "VIP customers should get 10% off their merchandise, but they are only getting 1% off."
+}

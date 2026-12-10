@@ -118,6 +118,15 @@ describe("invokeAgent (end-to-end against a scripted model)", () => {
     expect(out.usage.reasks).toBe(0);
   });
 
+  it("ends the session when a model keeps resubmitting a rejected answer", async () => {
+    const { root, ws } = makeHostileWorkspace();
+    mock = await startMockLlm(() => ({ toolCalls: [{ name: "submit_result", args: { greeting: "" } }] })); // always invalid
+    const rt = await runtimeFor(mock, join(root, "home"));
+    const out = await invokeAgent(rt, { ...spec, maxInvalidSubmissions: 3 }, { prompt: "Do the task.", workspaceDir: ws });
+    expect(out).toMatchObject({ ok: false, reason: "no_result", error: "gave up after 3 rejected submissions" });
+    expect(mock.requests.length).toBeLessThanOrEqual(4);
+  });
+
   it("recovers when the model submits after a re-ask", async () => {
     const { root, ws } = makeHostileWorkspace();
     mock = await startMockLlm([

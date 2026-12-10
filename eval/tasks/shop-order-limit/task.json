@@ -1,0 +1,7 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "oracle": "node --test",
+  "goldFiles": ["src/services/orderService.js"],
+  "task": "Protect against bulk buying: an order may contain at most 10 units of any single product. Larger quantities must be rejected with the error message 'At most 10 units per product', and nothing may be reserved or saved. Over HTTP, POST /orders must answer 400 with { error: 'At most 10 units per product' }."
+}

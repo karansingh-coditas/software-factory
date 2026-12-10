@@ -25,9 +25,14 @@ export type HumanQuestion = Static<typeof HumanQuestion>;
 
 export const TaskBrief = Type.Object({
   summary: Type.String({ description: "One sentence describing the task" }),
-  taskType: Type.Union(
-    ["bugfix", "feature", "refactor", "chore", "docs", "new_project"].map((t) => Type.Literal(t)),
-  ),
+  taskType: Type.Union([
+    Type.Literal("bugfix"),
+    Type.Literal("feature"),
+    Type.Literal("refactor"),
+    Type.Literal("chore"),
+    Type.Literal("docs"),
+    Type.Literal("new_project"),
+  ]),
   requirements: Type.Array(
     Type.Object({
       id: Type.String({ description: "R1, R2, ..." }),
@@ -59,3 +64,81 @@ export const UnitResult = Type.Object({
   blockers: Type.Optional(Type.Array(Type.String())),
 });
 export type UnitResult = Static<typeof UnitResult>;
+
+// ── Planning (BLUEPRINT §8) ──────────────────────────────────────────────────
+
+export const AcceptanceCriterion = Type.Object({
+  id: Type.String({ description: "AC1, AC2, ..." }),
+  text: Type.String({ description: "Observable behaviour that proves the unit works" }),
+  check: Type.Union([Type.Literal("test"), Type.Literal("build"), Type.Literal("review")]),
+});
+
+export const WorkUnit = Type.Object({
+  id: Type.String({ description: "U1, U2, ... in implementation order" }),
+  title: Type.String({ description: "Imperative, <= 60 chars; becomes the commit subject" }),
+  intent: Type.String({ description: "What to change and why, <= 5 sentences" }),
+  targetFiles: Type.Array(Type.String(), { description: "Existing files this unit modifies" }),
+  newFiles: Type.Array(Type.String(), { description: "Files this unit creates" }),
+  dependsOn: Type.Array(Type.String(), { description: "Ids of earlier units this one builds on" }),
+  requirementIds: Type.Array(Type.String(), { description: "Brief requirement ids this unit satisfies" }),
+  acceptanceCriteria: Type.Array(AcceptanceCriterion, { minItems: 1 }),
+});
+export type WorkUnit = Static<typeof WorkUnit>;
+
+export const Plan = Type.Object({
+  approach: Type.String({ description: "The overall approach in 2-4 sentences" }),
+  units: Type.Array(WorkUnit, { minItems: 1 }),
+  risks: Type.Array(Type.String()),
+});
+export type Plan = Static<typeof Plan>;
+
+// ── Review & correction (BLUEPRINT §9) ───────────────────────────────────────
+
+export const ReviewConcern = Type.Union([
+  Type.Literal("requirements"),
+  Type.Literal("correctness"),
+  Type.Literal("conventions"),
+  Type.Literal("tests"),
+  Type.Literal("scope"),
+]);
+export type ReviewConcern = Static<typeof ReviewConcern>;
+
+export const Severity = Type.Union([Type.Literal("blocking"), Type.Literal("major"), Type.Literal("minor"), Type.Literal("nit")]);
+export type Severity = Static<typeof Severity>;
+
+export const ReviewFinding = Type.Object({
+  concern: ReviewConcern,
+  severity: Severity,
+  file: Type.Optional(Type.String({ description: "File the problem is in (required for blocking/major)" })),
+  line: Type.Optional(Type.Integer()),
+  requirementId: Type.Optional(Type.String()),
+  problem: Type.String(),
+  suggestedFix: Type.String(),
+});
+export type ReviewFinding = Static<typeof ReviewFinding>;
+
+export const RequirementCoverage = Type.Object({
+  requirementId: Type.String(),
+  status: Type.Union([Type.Literal("covered"), Type.Literal("partial"), Type.Literal("missing")]),
+  evidence: Type.String({ description: "Where in the diff it is implemented (file and function), or what is missing" }),
+});
+export type RequirementCoverage = Static<typeof RequirementCoverage>;
+
+export const ReviewResult = Type.Object({
+  findings: Type.Array(ReviewFinding),
+  coverage: Type.Array(RequirementCoverage, { description: "One entry per requirement (requirements review only; otherwise empty)" }),
+});
+export type ReviewResult = Static<typeof ReviewResult>;
+
+export const FixTask = Type.Object({
+  file: Type.String(),
+  problem: Type.String({ description: "The precise cause, e.g. 'cancelOrder does not release stock'" }),
+  suggestedFix: Type.String(),
+});
+export type FixTask = Static<typeof FixTask>;
+
+export const FailureAnalysis = Type.Object({
+  fixTasks: Type.Array(FixTask, { minItems: 1 }),
+  preexistingOrFlaky: Type.Boolean({ description: "True only if the failure is unrelated to the change" }),
+});
+export type FailureAnalysis = Static<typeof FailureAnalysis>;

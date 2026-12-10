@@ -1,0 +1,132 @@
+import { randomBytes } from "node:crypto";
+import type { Plan, ReviewFinding, TaskBrief, Tier, UnitResult } from "@factory/core";
+import type { ChangedFile, CommitIdentity } from "@factory/git";
+import type { AgentEvent, FactoryPiRuntime, RateLimitPolicy } from "@factory/pi-runtime";
+import type { HygieneFinding, ValidationVerdict } from "@factory/validation";
+
+export type Stage =
+  | "prepare" | "analyze" | "triage" | "branch" | "explore" | "plan"
+  | "implement" | "validate" | "analyze_failure" | "review" | "correct" | "hygiene" | "commit";
+
+export type RunEvent =
+  | { type: "stage"; stage: Stage; status: "start" | "done" | "failed"; detail?: string }
+  | { type: "info"; message: string }
+  | { type: "warn"; message: string }
+  | { type: "agent"; event: AgentEvent }
+  | { type: "rate_limited"; role: string; waitMs: number; attempt: number }
+  | { type: "check"; label: string; result: { kind: string; command: string; ok: boolean; durationMs: number } }
+  | { type: "finding"; round: number; finding: ReviewFinding };
+
+export type RunStatus =
+  | "committed"
+  | "needs_input"
+  /** A unit could not be made to pass its checks within budget, or blocking review findings remain. */
+  | "escalated"
+  | "validation_failed"
+  | "no_changes"
+  | "blocked_by_hygiene"
+  | "failed";
+
+export interface UnitOutcome {
+  unitId: string;
+  title: string;
+  status: "done" | "empty" | "failed";
+  attempts: number;
+  snapshot?: string;
+  files: ChangedFile[];
+  /** Files changed outside the unit's declared targets (scope fence; flagged, not blocked). */
+  outOfScope: string[];
+  result?: UnitResult;
+}
+
+export interface ReviewSummary {
+  rounds: number;
+  /** Findings that triggered corrections and are gone in the final review. */
+  resolved: number;
+  /** Actionable (blocking/major) findings still present at the end. */
+  remaining: ReviewFinding[];
+  /** Minor/nit findings, reported but never acted on. */
+  notes: ReviewFinding[];
+}
+
+export interface RunResult {
+  runId: string;
+  status: RunStatus;
+  runDir: string;
+  workspaceDir: string;
+  defaultBranch?: string;
+  baseSha?: string;
+  branch?: string;
+  commitSha?: string;
+  commitMessage?: string;
+  brief?: TaskBrief;
+  tier?: Tier;
+  plan?: Plan;
+  units?: UnitOutcome[];
+  review?: ReviewSummary;
+  filesChanged?: ChangedFile[];
+  diffStat?: string;
+  validation?: ValidationVerdict;
+  hygiene?: HygieneFinding[];
+  questions?: TaskBrief["questions"];
+  error?: string;
+  usage: { agentCalls: number; inputTokens: number; outputTokens: number };
+  durationMs: number;
+}
+
+export interface RunOptions {
+  /** Git URL or local path of the repository. */
+  source: string;
+  task: string;
+  rt: FactoryPiRuntime;
+  identity?: CommitIdentity;
+  /** Fix attempts per unit after its first implementation (BLUEPRINT: 3 attempts per unit in total). */
+  maxFixAttempts?: number;
+  /** Review → correction rounds before escalating (BLUEPRINT: 2). */
+  maxReviewRounds?: number;
+  /** "auto" (default) reviews every change; "off" skips review (A/B evaluation, cost control). */
+  review?: "auto" | "off";
+  /** Use the Failure Analyst to diagnose failing checks before each fix attempt (default true). */
+  failureAnalysis?: boolean;
+  checkTimeoutMs?: number;
+  installTimeoutMs?: number;
+  rateLimit?: RateLimitPolicy;
+  /**
+   * When to run the Explorer agent. "auto" (default): only when the indexed source is larger than the
+   * context budget — if everything fits, the implementer can see it all and exploration only adds cost
+   * (measured: +34% tokens, no pass-rate gain on node-shop).
+   */
+  explorer?: "auto" | "always" | "never";
+  /** "p2" (default): map-ranked pack + Explorer. "p1": keyword selection only — kept for A/B evaluation. */
+  contextStrategy?: "p1" | "p2";
+  onEvent?: (e: RunEvent) => void;
+  signal?: AbortSignal;
+}
+
+export const DEFAULT_IDENTITY: CommitIdentity = { name: "AI Software Factory", email: "factory@localhost" };
+
+export function newRunId(now = new Date()): string {
+  const ts = now.toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-");
+  return `${ts}-${randomBytes(3).toString("hex")}`;
+}
+
+/** Character budget for the context pack: ~35 % of the context window at ~3.5 chars/token. */
+export const contextBudgetChars = (contextWindow: number) => Math.floor(contextWindow * 0.35 * 3.5);
+
+const COMMIT_TYPE: Record<string, string> = { bugfix: "fix", feature: "feat", refactor: "refactor", chore: "chore", docs: "docs", new_project: "feat" };
+
+export function buildCommitMessage(brief: TaskBrief, runId: string, extra: { units?: UnitOutcome[]; reviewNotes?: ReviewFinding[] } = {}): string {
+  const type = COMMIT_TYPE[brief.taskType] ?? "chore";
+  let summary = brief.summary.trim().replace(/\.$/, "");
+  summary = summary.charAt(0).toLowerCase() + summary.slice(1);
+  const max = 72 - type.length - 2;
+  const subject = `${type}: ${summary.length > max ? `${summary.slice(0, max - 1).trimEnd()}…` : summary}`;
+  const parts = [subject, brief.requirements.map((r) => `- ${r.text}`).join("\n")];
+  const done = extra.units?.filter((u) => u.status === "done") ?? [];
+  if (done.length > 1) parts.push(`Units:\n${done.map((u) => `- ${u.unitId} ${u.title}`).join("\n")}`);
+  if (extra.reviewNotes?.length) {
+    parts.push(`Review notes (accepted):\n${extra.reviewNotes.map((f) => `- [${f.severity}] ${f.file ? `${f.file}: ` : ""}${f.problem}`).join("\n")}`);
+  }
+  parts.push(`Factory-Run: ${runId}`);
+  return `${parts.join("\n\n")}\n`;
+}

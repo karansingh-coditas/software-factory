@@ -1,0 +1,8 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "tier": "M",
+  "oracle": "node --test",
+  "goldFiles": ["src/http/router.js", "src/http/handlers/products.js"],
+  "task": "Support searching products by name: GET /products?q=lam returns only the products whose name contains 'lam', ignoring case. Without q (or with an empty q) all products are returned as before. Query strings must work for any route, so the router has to understand them."
+}

@@ -155,7 +155,7 @@ const PROBES: Probe[] = [
         "triage",
         "Classify commit messages into Conventional Commit types.",
         [],
-        Type.Object({ type: Type.Union(["feat", "fix", "docs", "refactor", "test", "chore"].map((t) => Type.Literal(t))) }),
+        Type.Object({ type: Type.Union([Type.Literal("feat"), Type.Literal("fix"), Type.Literal("docs"), Type.Literal("refactor"), Type.Literal("test"), Type.Literal("chore")]) }),
         "Submit the single best type.",
       );
       const out = await invokeAgent(rt, spec, { workspaceDir: ws, prompt: 'Commit message: "Correct off-by-one error in pagination when page size is 1"' });

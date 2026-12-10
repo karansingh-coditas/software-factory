@@ -1,9 +1,12 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertSafeSource,
+  changedBetween,
+  restoreWorkspace,
+  snapshotWorkspace,
   cloneRepo,
   commitStaged,
   createWorkingBranch,
@@ -59,6 +62,32 @@ describe("git service", () => {
     await git(ws, ["branch", "factory/feat-x-aaaaaa"]);
     expect(await createWorkingBranch(ws, "factory/feat-x-aaaaaa", "main")).toBe("factory/feat-x-aaaaaa-2");
     await expect(createWorkingBranch(ws, "feature/no-prefix", "main")).rejects.toThrow(/must start with factory\//);
+  });
+
+  it("snapshots units on private refs without moving the branch, and restores them", async () => {
+    const { ws } = await repo();
+    await createWorkingBranch(ws, "factory/feat-snap-000001", "main");
+    const head = (await git(ws, ["rev-parse", "HEAD"])).stdout.trim();
+
+    writeFileSync(join(ws, "a.txt"), "a changed\n");
+    writeFileSync(join(ws, "new.txt"), "new\n");
+    const u1 = await snapshotWorkspace(ws, "run1", "U1", head, ID);
+    expect(u1.ref).toBe("refs/factory/run1/U1");
+    expect((await git(ws, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head); // branch did not move
+    expect((await git(ws, ["status", "--porcelain"])).stdout).toContain("new.txt"); // working tree untouched
+    expect(await changedBetween(ws, head, u1.commit)).toEqual([{ status: "M", path: "a.txt" }, { status: "A", path: "new.txt" }]);
+
+    // A failed unit 2 makes a mess; restoring U1 removes it exactly.
+    writeFileSync(join(ws, "a.txt"), "broken\n");
+    writeFileSync(join(ws, "junk.txt"), "junk\n");
+    await restoreWorkspace(ws, u1.commit);
+    expect(readFileSync(join(ws, "a.txt"), "utf8")).toBe("a changed\n");
+    expect(existsSync(join(ws, "junk.txt"))).toBe(false);
+    expect(existsSync(join(ws, "new.txt"))).toBe(true);
+
+    await restoreWorkspace(ws, head);
+    expect((await git(ws, ["status", "--porcelain"])).stdout.trim()).toBe("");
+    await expect(snapshotWorkspace(ws, "run1", "../evil", head, ID)).rejects.toThrow(/Invalid snapshot label/);
   });
 
   it("commits only on factory branches and leaves repo config untouched", async () => {

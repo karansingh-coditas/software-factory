@@ -4,3 +4,6 @@ export * from "./implementer.ts";
 export * from "./tools.ts";
 export * from "./contextpack.ts";
 export * from "./explorer.ts";
+export * from "./planner.ts";
+export * from "./reviewer.ts";
+export * from "./analyst.ts";

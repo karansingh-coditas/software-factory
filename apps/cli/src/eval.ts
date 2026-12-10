@@ -139,6 +139,11 @@ export interface EvalTaskResult {
   runDir: string;
   /** Share of gold files the implementer was shown (null when the task defines none). */
   contextRecall: number | null;
+  tier?: string;
+  units?: number;
+  reviewRounds?: number;
+  findingsResolved?: number;
+  findingsOpen?: number;
   contextMissed?: string[];
 }
 
@@ -154,7 +159,7 @@ export async function runEval(
   rt: FactoryPiRuntime,
   evalRoot: string,
   tasks: EvalTask[],
-  opts: { onEvent?: (task: EvalTask, e: RunEvent) => void; onResult?: (r: EvalTaskResult) => void; rateLimit?: RateLimitPolicy; contextStrategy?: "p1" | "p2" } = {},
+  opts: { onEvent?: (task: EvalTask, e: RunEvent) => void; onResult?: (r: EvalTaskResult) => void; rateLimit?: RateLimitPolicy; contextStrategy?: "p1" | "p2"; review?: "auto" | "off" } = {},
 ): Promise<EvalReport> {
   const startedAt = new Date().toISOString();
   const results: EvalTaskResult[] = [];
@@ -166,6 +171,7 @@ export async function runEval(
       rt,
       ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
       ...(opts.contextStrategy ? { contextStrategy: opts.contextStrategy } : {}),
+      ...(opts.review ? { review: opts.review } : {}),
       onEvent: (e) => opts.onEvent?.(t, e),
     });
 
@@ -201,6 +207,9 @@ export async function runEval(
       ...(run.commitSha ? { commitSha: run.commitSha } : {}),
       runDir: run.runDir,
       ...contextRecallOf(t, run.runDir),
+      ...(run.tier ? { tier: run.tier } : {}),
+      ...(run.units ? { units: run.units.length } : {}),
+      ...(run.review ? { reviewRounds: run.review.rounds, findingsResolved: run.review.resolved, findingsOpen: run.review.remaining.length } : {}),
     };
     results.push(r);
     opts.onResult?.(r);

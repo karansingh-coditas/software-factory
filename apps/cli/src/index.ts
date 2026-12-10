@@ -26,6 +26,7 @@ const USAGE = `Usage:
   factory eval [--task <id,...>] [--context p1|p2] [--check-oracles] [--retrieval] [--env <path>]
 
   --context p1|p2     context strategy for A/B comparison (default p2: repo map + Explorer)
+  --review off        skip review/correction (A/B comparison of what review adds)
   --retrieval         deterministic retrieval benchmark (no LLM): keyword vs map recall of gold files
   factory config:generate [--env <path>]
   factory models:qualify  [--env <path>] [--trials <n>] [--probe <id,...>]
@@ -58,6 +59,7 @@ async function main(argv: string[]): Promise<number> {
       "check-oracles": { type: "boolean" },
       retrieval: { type: "boolean" },
       context: { type: "string" },
+      review: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -127,6 +129,7 @@ async function main(argv: string[]): Promise<number> {
       const report = await runEval(rt, EVAL_ROOT, tasks, {
         rateLimit,
         contextStrategy: strategy,
+        ...(values.review === "off" ? { review: "off" as const } : {}),
         onEvent: (t, e) => {
           if (e.type === "stage" || e.type === "warn" || e.type === "rate_limited") {
             const line = renderEvent(e, `  [${t.id}] `);
@@ -137,8 +140,9 @@ async function main(argv: string[]): Promise<number> {
       });
       console.log(`\nPass rate: ${report.results.filter((r) => r.passed).length}/${report.results.length} (${(report.passRate * 100).toFixed(0)}%)`);
       for (const r of report.results) {
+        const shape = r.tier ? `  tier ${r.tier}, ${r.units ?? 0} unit(s)${r.reviewRounds ? `, review ${r.reviewRounds} round(s) ${r.findingsResolved ?? 0} fixed ${r.findingsOpen ?? 0} open` : ""}` : "";
         const recall = r.contextRecall === null ? "" : `  context ${(r.contextRecall * 100).toFixed(0).padStart(3)}%${r.contextMissed ? ` (missed ${r.contextMissed.join(", ")})` : ""}`;
-        console.log(`  ${r.passed ? "✓" : "✗"} ${r.id.padEnd(22)} ${r.status.padEnd(18)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${String(r.inputTokens).padStart(7)} in  ${String(r.outputTokens).padStart(6)} out${recall}`);
+        console.log(`  ${r.passed ? "✓" : "✗"} ${r.id.padEnd(22)} ${r.status.padEnd(18)} ${(r.durationMs / 1000).toFixed(0).padStart(4)}s  ${String(r.inputTokens).padStart(7)} in  ${String(r.outputTokens).padStart(6)} out${shape}${recall}`);
       }
       const withGold = report.results.filter((r) => r.contextRecall !== null);
       if (withGold.length) console.log(`\nMean context recall (${report.contextStrategy}): ${((withGold.reduce((a, r) => a + r.contextRecall!, 0) / withGold.length) * 100).toFixed(0)}%`);

@@ -54,7 +54,9 @@ export function assertSafeSource(source: string): void {
 
 export async function cloneRepo(source: string, dest: string): Promise<void> {
   assertSafeSource(source);
-  await git(process.cwd(), ["clone", "--no-recurse-submodules", "--", source, dest]);
+  // core.autocrlf=false: the workspace holds the repository's exact bytes on every OS, so diffs, snapshots
+  // and agent edits never pick up host-dependent line-ending conversions (.gitattributes still applies).
+  await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest]);
 }
 
 export interface GitState {
@@ -169,6 +171,60 @@ export async function commitStaged(ws: string, message: string, identity: Commit
 export async function revParse(ws: string, ref: string): Promise<string | null> {
   const r = await git(ws, ["rev-parse", "--verify", "-q", ref], { allowFailure: true });
   return r.code === 0 ? r.stdout.trim() : null;
+}
+
+// ── Unit snapshots (BLUEPRINT §8.2) ──────────────────────────────────────────
+// A snapshot is a commit object on a private ref (refs/factory/<runId>/<label>) built from the current
+// working tree. The working branch and HEAD never move, so snapshots are invisible to the user's history
+// and cost nothing to discard, but each unit's change can be rolled back or (P4) turned into a commit.
+
+export const SNAPSHOT_REF_PREFIX = "refs/factory/";
+
+export interface Snapshot {
+  label: string;
+  ref: string;
+  commit: string;
+  tree: string;
+}
+
+function assertLabel(s: string) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s)) throw new GitError(`Invalid snapshot label "${s}"`, [], "");
+}
+
+/** Record the working tree (tracked + untracked, respecting .gitignore) as a snapshot. */
+export async function snapshotWorkspace(ws: string, runId: string, label: string, parent: string, identity: CommitIdentity): Promise<Snapshot> {
+  assertLabel(runId);
+  assertLabel(label);
+  await git(ws, ["add", "-A"]);
+  const tree = await out(ws, ["write-tree"]);
+  const env = ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`];
+  const commit = await out(ws, [...env, "commit-tree", tree, "-p", parent, "-m", `factory snapshot ${runId}/${label}`]);
+  const ref = `${SNAPSHOT_REF_PREFIX}${runId}/${label}`;
+  await git(ws, ["update-ref", ref, commit]);
+  await git(ws, ["reset", "-q"]); // unstage; the working tree is untouched
+  return { label, ref, commit, tree };
+}
+
+/** Make the working tree exactly match a snapshot (or any commit): edits reverted, new files removed. */
+export async function restoreWorkspace(ws: string, commitish: string): Promise<void> {
+  const branch = await out(ws, ["symbolic-ref", "--short", "HEAD"]);
+  if (!branch.startsWith(FACTORY_BRANCH_PREFIX)) throw new GitError(`Refusing to restore on non-factory branch "${branch}"`, [], "");
+  await git(ws, ["add", "-A"]); // so files created since the snapshot are known to the index and get removed
+  await git(ws, ["read-tree", "-u", "--reset", commitish]);
+  await git(ws, ["reset", "-q"]);
+}
+
+/** Files that differ between two commits/snapshots. */
+export async function changedBetween(ws: string, a: string, b: string): Promise<ChangedFile[]> {
+  const names = (await git(ws, ["diff", "--name-status", "-z", "--no-renames", a, b])).stdout.split("\0").filter(Boolean);
+  const files: ChangedFile[] = [];
+  for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i]!, path: names[i + 1]!.replace(/\\/g, "/") });
+  return files;
+}
+
+/** Unified diff between two commits/snapshots. */
+export async function diffBetween(ws: string, a: string, b: string): Promise<string> {
+  return (await git(ws, ["diff", "--no-color", "--no-ext-diff", a, b])).stdout;
 }
 
 /** Discard all uncommitted work in the factory's own clone (used to roll back a failed attempt). */

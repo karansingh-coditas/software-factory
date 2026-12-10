@@ -1,0 +1,8 @@
+{
+  "repo": "node-shop",
+  "kind": "feature",
+  "tier": "M",
+  "oracle": "node --test",
+  "goldFiles": ["src/repo/orderRepo.js", "src/http/handlers/orders.js", "src/app.js"],
+  "task": "Add GET /customers/:id/orders. It returns 200 with an array of that customer's orders, newest first (by placedAt). A customer with no orders gets an empty array. An unknown customer id returns 404 with { error: 'Customer not found' }."
+}

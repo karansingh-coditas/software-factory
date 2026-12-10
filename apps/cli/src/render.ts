@@ -3,7 +3,8 @@ import type { RunEvent, RunResult } from "@factory/orchestrator";
 
 const STAGE_LABEL: Record<string, string> = {
   prepare: "Prepare", analyze: "Analyze", triage: "Triage", branch: "Branch",
-  explore: "Explore", implement: "Implement", validate: "Validate", hygiene: "Hygiene", commit: "Commit",
+  explore: "Explore", plan: "Plan", implement: "Implement", validate: "Validate", analyze_failure: "Diagnose",
+  review: "Review", correct: "Correct", hygiene: "Hygiene", commit: "Commit",
 };
 
 function toolSummary(name: string, args: unknown): string {
@@ -28,6 +29,11 @@ export function renderEvent(e: RunEvent, indent = ""): string | undefined {
       return `${indent}  ⚠ ${e.message}`;
     case "check":
       return `${indent}  ${e.result.ok ? "✓" : "✗"} [${e.label}] ${e.result.kind}: ${e.result.command} (${(e.result.durationMs / 1000).toFixed(1)}s)`;
+    case "finding": {
+      const f = e.finding;
+      const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : f.requirementId ? `${f.requirementId} ` : "";
+      return `${indent}    [${f.severity}/${f.concern}] ${where}${f.problem.slice(0, 160)}`;
+    }
     case "rate_limited":
       return `${indent}  ⏳ ${e.role} rate limited — waiting ${Math.round(e.waitMs / 1000)}s (retry ${e.attempt})`;
     case "agent": {
@@ -47,12 +53,21 @@ export function renderResult(r: RunResult): string {
     needs_input: "❓ Needs your input before continuing",
     validation_failed: "❌ Checks still failing — nothing committed",
     no_changes: "⚪ No changes were made",
+    escalated: "🟠 Escalated — needs a human decision, nothing committed",
     blocked_by_hygiene: "⛔ Blocked by diff hygiene — nothing committed",
     failed: "❌ Run failed",
   };
   lines.push(head[r.status]);
   if (r.error) lines.push(`   ${r.error}`);
-  if (r.brief) lines.push(`   task:     ${r.brief.summary} (${r.brief.taskType}, tier ${r.brief.tier})`);
+  if (r.brief) lines.push(`   task:     ${r.brief.summary} (${r.brief.taskType}, tier ${r.tier ?? r.brief.tier})`);
+  if (r.units?.length) {
+    lines.push("   units:");
+    for (const u of r.units) lines.push(`     ${u.status === "done" ? "✓" : u.status === "empty" ? "○" : "✗"} ${u.unitId} ${u.title} (${u.attempts} attempt${u.attempts === 1 ? "" : "s"}${u.files.length ? `, ${u.files.length} file(s)` : ""})`);
+  }
+  if (r.review) {
+    lines.push(`   review:   ${r.review.rounds} round(s), ${r.review.resolved} finding(s) fixed, ${r.review.remaining.length} open, ${r.review.notes.length} minor`);
+    for (const f of r.review.remaining) lines.push(`     open [${f.severity}] ${f.file ?? f.requirementId ?? ""}: ${f.problem.slice(0, 140)}`);
+  }
   if (r.branch) lines.push(`   branch:   ${r.branch}`);
   if (r.commitSha) lines.push(`   commit:   ${r.commitSha.slice(0, 10)}  ${r.commitMessage?.split("\n")[0] ?? ""}`);
   if (r.diffStat) lines.push(`   changes:\n${r.diffStat.split("\n").map((l) => `     ${l}`).join("\n")}`);

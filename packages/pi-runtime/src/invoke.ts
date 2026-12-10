@@ -31,6 +31,8 @@ export interface AgentSpec<S extends TSchema> {
   /** Extra semantic checks beyond the schema; return problems to reject the submission. */
   validate?: (value: Static<S>) => string[];
   maxToolCalls?: number;
+  /** Rejected submit_result calls tolerated before the session is ended (default 4). */
+  maxInvalidSubmissions?: number;
 }
 
 /** A factory-provided tool (e.g. run_check), granted per invocation in addition to the spec's built-ins. */
@@ -148,11 +150,21 @@ export async function invokeAgent<S extends TSchema>(
   });
 
   let invalidSubmissions = 0;
+  let gaveUp = false;
+  const maxInvalid = spec.maxInvalidSubmissions ?? 4;
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     if (e.type === "tool_execution_start") emit({ type: "tool_start", role: spec.role, toolName: e.toolName, args: e.args });
     else if (e.type === "tool_execution_end") {
       // Pi validates arguments against the schema before execute(); both kinds of rejection surface here.
-      if (e.toolName === SUBMIT_TOOL_NAME && e.isError) invalidSubmissions++;
+      if (e.toolName === SUBMIT_TOOL_NAME && e.isError) {
+        invalidSubmissions++;
+        // A model that keeps resubmitting a rejected answer would loop forever (submit_result stays
+        // allowed past the tool budget so agents can always finish). End the session instead.
+        if (invalidSubmissions >= maxInvalid && !gaveUp) {
+          gaveUp = true;
+          void session.abort();
+        }
+      }
       emit({ type: "tool_end", role: spec.role, toolName: e.toolName, isError: e.isError });
     }
     else if (e.type === "message_end" && e.message.role === "assistant") {
@@ -189,13 +201,16 @@ export async function invokeAgent<S extends TSchema>(
     await session.prompt(input.prompt);
     const maxReasks = opts.submitReasks ?? 2;
     let error = providerError();
-    while (capture.value === undefined && !error && reasks < maxReasks && !input.signal?.aborted) {
+    while (capture.value === undefined && !error && !gaveUp && reasks < maxReasks && !input.signal?.aborted) {
       reasks++;
       emit({ type: "reask", role: spec.role, attempt: reasks });
       await session.prompt(REASK);
       error = providerError();
     }
     if (input.signal?.aborted) return { ok: false, reason: "aborted", usage: usage(), sessionFile: sessionFile() };
+    if (capture.value === undefined && gaveUp) {
+      return { ok: false, reason: "no_result", error: `gave up after ${invalidSubmissions} rejected submissions`, usage: usage(), sessionFile: sessionFile() };
+    }
     if (capture.value === undefined && error) {
       return { ok: false, reason: "error", error, errorKind: classifyProviderError(error), usage: usage(), sessionFile: sessionFile() };
     }

@@ -3,7 +3,28 @@
 Autonomous, model-efficient software factory built on the [Pi](https://github.com/earendil-works/pi) agent harness.
 Design: [`BLUEPRINT.md`](BLUEPRINT.md) · Brief: [`writing-block.md`](writing-block.md)
 
-## Status: Phase 2 — repository intelligence & context packs
+## Status: Phase 3 — planning, work units, review & correction
+
+```
+TRIAGE → tier (max of agent + deterministic floor) → [EXPLORE] → PLAN (tier M+) →
+  for each unit: context pack → IMPLEMENT → VALIDATE ─fail→ DIAGNOSE → FIX (≤3 attempts) → SNAPSHOT
+  → REVIEW (per concern) ⇄ CORRECT (≤2 rounds) → HYGIENE → COMMIT
+```
+
+- **Tiering** — Triage proposes a tier; deterministic signals (requirement count, files involved, new files, schema/API/auth keywords) set a floor. Tier S skips planning (one unit, no LLM call).
+- **Planner** — splits M/L/XL tasks into ordered work units with target files, dependencies and acceptance criteria. Plans are validated (unique ids, backward-only dependencies, existing targets, every requirement assigned, unit cap per tier); the agent must fix structural problems.
+- **Units** — each unit gets its own context pack (its targets + files earlier units touched) and knows what earlier units did. Passing units are snapshotted on private refs (`refs/factory/<run>/U1…`) without moving the branch; a unit that fails beyond budget is rolled back to the last good snapshot and the run **escalates**.
+- **Failure Analyst** — before each fix attempt, turns raw test output into precise fix tasks.
+- **Reviewers** — read-only, one concern each (requirements with per-requirement coverage, correctness, conventions, tests; one combined pass for tier S). Blocking/major findings without a valid file reference are downgraded; uncovered requirements always become blocking findings.
+- **Correction** — blocking/major findings go to a fixer, then checks and re-review. A correction that breaks checks is rolled back. Blocking findings after the last round → escalate (nothing committed); remaining major findings are committed and recorded in the commit message.
+- Workspaces are cloned with `core.autocrlf=false`, so snapshots and diffs are byte-exact on every OS.
+
+```bash
+npm run factory -- eval --task shop-cancel-order               # full pipeline
+npm run factory -- eval --task shop-cancel-order --review off  # A/B: what review adds
+```
+
+## Phase 2 — repository intelligence & context packs
 
 P2 added, on top of the Phase 1 pipeline below:
 
@@ -48,8 +69,8 @@ Every run leaves an audit trail: `events.jsonl`, typed artifacts (brief, baselin
 | `packages/git` | Clone, inspect, branch, stage/diff, local commit. Refuses protected branches. No push. |
 | `packages/repo-intel` | Inventory, stack detection, command discovery; symbol index, dependency graph, BM25, repo map, conventions. |
 | `packages/validation` | Runs checks with a scrubbed environment and timeouts, baseline comparison, diff hygiene. |
-| `packages/agents` | Triage, Explorer and Implementer specs/prompts, context packs, `run_check` tool. |
-| `packages/orchestrator` | The run pipeline. |
+| `packages/agents` | Triage, Explorer, Planner, Implementer, Failure Analyst and Reviewer specs/prompts; plan validation; finding normalisation; context packs; `run_check` tool. |
+| `packages/orchestrator` | The run pipeline: tiering, unit loop with snapshots/rollback, review ⇄ correction loop. |
 | `apps/cli` | `run`, `eval`, `config:generate`, `models:qualify`. |
 | `eval/` | Fixture repos + tasks graded by hidden tests (with gold files for context recall); retrieval benchmark. |
 

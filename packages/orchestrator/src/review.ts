@@ -1,0 +1,116 @@
+/**
+ * Review and correction loop (BLUEPRINT §9.3):
+ *   review (per concern) → normalise findings → blocking/major? → fixer → re-validate → re-review …
+ * Bounded by maxReviewRounds. A correction that breaks checks is rolled back, never kept.
+ */
+import type { Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
+import {
+  createRunCheckTool,
+  implementerSpec,
+  normalizeFindings,
+  renderFindingsFixPrompt,
+  renderReviewPrompt,
+  reviewerSpec,
+  type ReviewPass,
+} from "@factory/agents";
+import { changedBetween, restoreWorkspace, snapshotWorkspace } from "@factory/git";
+import { renderConventions } from "@factory/repo-intel";
+import { compareToBaseline, type CheckRun, type ValidationVerdict } from "@factory/validation";
+import type { RunContext } from "./context.ts";
+import { currentDiff } from "./units.ts";
+import { contextBudgetChars, type ReviewSummary } from "./types.ts";
+
+export function reviewPasses(tier: Tier): ReviewPass[] {
+  if (tier === "S") return ["combined"];
+  if (tier === "M") return ["requirements", "correctness", "tests"];
+  return ["requirements", "correctness", "conventions", "tests"];
+}
+
+const actionable = (f: ReviewFinding) => f.severity === "blocking" || f.severity === "major";
+const key = (f: ReviewFinding) => `${f.concern}|${f.file ?? ""}|${f.requirementId ?? ""}|${f.problem.slice(0, 60)}`;
+
+export interface ReviewOutcome {
+  summary: ReviewSummary;
+  head: string;
+  verdict?: ValidationVerdict;
+  lastRun?: CheckRun;
+}
+
+export async function reviewAndCorrect(
+  ctx: RunContext,
+  args: { brief: TaskBrief; plan: Plan; tier: Tier; head: string; newFiles: string[] },
+): Promise<ReviewOutcome> {
+  const { ws, baseline, checks = [] } = ctx;
+  if (!baseline || !ctx.baseSha || !ctx.rk) throw new Error("review called before analysis");
+  const maxRounds = ctx.opts.maxReviewRounds ?? 2;
+  const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
+  const conventions = renderConventions(ctx.rk.conventions);
+  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets });
+
+  let passes = reviewPasses(args.tier);
+  let head = args.head;
+  let firstActionable = 0;
+  let latest: ReviewFinding[] = [];
+  let notes: ReviewFinding[] = [];
+  let verdict: ValidationVerdict | undefined;
+  let lastRun: CheckRun | undefined;
+  let round = 0;
+
+  for (; ; round++) {
+    ctx.emit({ type: "stage", stage: "review", status: "start", detail: `round ${round + 1}: ${passes.join(", ")}` });
+    const diff = await currentDiff(ctx, ctx.baseSha);
+    const files = (await changedBetween(ws, ctx.baseSha, head)).map((f) => f.path);
+    const prompt = renderReviewPrompt({ brief: args.brief, plan: args.plan, conventions, diff, files, maxDiffChars: Math.floor(budget * 0.6) });
+
+    const found: ReviewFinding[] = [];
+    const passesWithIssues = new Set<ReviewPass>();
+    for (const pass of passes) {
+      const out = await ctx.agent(reviewerSpec(pass, args.brief), prompt);
+      if (!out.ok) {
+        ctx.emit({ type: "warn", message: `reviewer ${pass} produced no review (${out.reason}); skipping that concern this round` });
+        continue;
+      }
+      const normalized = normalizeFindings(ws, out.value, args.newFiles);
+      ctx.save(`review_r${round + 1}_${pass}.json`, { raw: out.value, normalized });
+      if (normalized.some(actionable)) passesWithIssues.add(pass);
+      found.push(...normalized);
+    }
+    // De-duplicate across passes.
+    const unique = [...new Map(found.map((f) => [key(f), f])).values()];
+    for (const f of unique) ctx.emit({ type: "finding", round: round + 1, finding: f });
+    latest = unique.filter(actionable);
+    notes = unique.filter((f) => !actionable(f));
+    if (round === 0) firstActionable = latest.length;
+    ctx.emit({ type: "stage", stage: "review", status: latest.length ? "failed" : "done", detail: latest.length ? `${latest.length} blocking/major finding(s)` : `no blocking or major findings${notes.length ? ` (${notes.length} minor)` : ""}` });
+
+    if (latest.length === 0 || round >= maxRounds) break;
+
+    // ── Correction ──
+    ctx.emit({ type: "stage", stage: "correct", status: "start", detail: `round ${round + 1}: ${latest.length} finding(s)` });
+    const before = head;
+    const fix = await ctx.agent(implementerSpec, renderFindingsFixPrompt({ brief: args.brief, findings: latest, round: round + 1, checkKinds: checks.map((c) => c.kind) }), [runCheckTool]);
+    if (!fix.ok) ctx.emit({ type: "warn", message: `fixer produced no result (${fix.reason})` });
+    lastRun = await ctx.check(`review-fix-r${round + 1}`);
+    verdict = compareToBaseline(baseline, lastRun);
+    if (!verdict.ok) {
+      // Never keep a correction that breaks checks.
+      await restoreWorkspace(ws, before);
+      ctx.emit({ type: "stage", stage: "correct", status: "failed", detail: `correction broke ${verdict.newFailures.map((f) => f.kind).join(", ")}; rolled back` });
+      lastRun = await ctx.check(`review-rollback-r${round + 1}`);
+      verdict = compareToBaseline(baseline, lastRun);
+      break;
+    }
+    const snap = await snapshotWorkspace(ws, ctx.runId, `R${round + 1}`, head, ctx.identity);
+    head = snap.commit;
+    ctx.emit({ type: "stage", stage: "correct", status: "done", detail: fix.ok ? fix.value.summary.slice(0, 160) : "applied" });
+    // Re-review: concerns that raised issues, plus requirements (fixes can regress coverage).
+    passes = [...new Set<ReviewPass>([...passesWithIssues, args.tier === "S" ? "combined" : "requirements"])];
+  }
+
+  return {
+    summary: { rounds: round + 1, resolved: Math.max(0, firstActionable - latest.length), remaining: latest, notes },
+    head,
+    ...(verdict ? { verdict } : {}),
+    ...(lastRun ? { lastRun } : {}),
+  };
+}

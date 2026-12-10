@@ -16,6 +16,8 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import {
   acceptEscalation,
   approveCommits,
+  archiveRun,
+  unarchiveRun,
   findRunDir,
   grantPushApproval,
   loadCommitPlan,
@@ -123,7 +125,7 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         return send(res, 200, info);
       }
       case "GET /runs":
-        return send(res, 200, listRunItems(homeDir, manager));
+        return send(res, 200, listRunItems(homeDir, manager, { archived: url.searchParams.get("archived") === "1" }));
       case "POST /runs": {
         const body = await readBody(req);
         const runId = manager.start({ source: resolveSource(str(body.repo, "repo")), task: str(body.task, "task") });
@@ -139,6 +141,15 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         return send(res, 200, await runDiff(homeDir, id), "text/plain; charset=utf-8");
       case "GET /runs/:id/events":
         return streamEvents(req, res, id);
+      case "POST /runs/:id/archive": {
+        const dir = runDirOf(id);
+        if (manager.isActive(id)) throw new HttpError(409, "A running run cannot be archived; cancel it or wait for it to finish");
+        archiveRun(dir, `${userInfo().username} (web)`);
+        return send(res, 200, await runDetail(homeDir, id, manager));
+      }
+      case "POST /runs/:id/unarchive":
+        unarchiveRun(runDirOf(id));
+        return send(res, 200, await runDetail(homeDir, id, manager));
       case "POST /runs/:id/cancel":
         if (!manager.cancel(id)) throw new HttpError(409, "Run is not running");
         return send(res, 202, { ok: true });

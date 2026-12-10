@@ -71,11 +71,13 @@ export function findRunDir(homeDir: string, runIdOrPrefix: string): string {
   return join(runs, matches.includes(runIdOrPrefix) ? runIdOrPrefix : matches[0]!);
 }
 
-export function listRuns(homeDir: string): RunState[] {
+/** Runs with resumable state. Archived runs are listed only when `archived` is true (and then only those). */
+export function listRuns(homeDir: string, opts: { archived?: boolean } = {}): RunState[] {
   const runs = join(homeDir, "runs");
   if (!existsSync(runs)) return [];
   return readdirSync(runs)
     .filter((d) => existsSync(stateFile(join(runs, d))))
+    .filter((d) => existsSync(join(runs, d, "archived.json")) === !!opts.archived)
     .map((d) => loadRunState(join(runs, d)))
     .sort((a, b) => b.runId.localeCompare(a.runId));
 }

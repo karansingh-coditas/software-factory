@@ -27,7 +27,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   info: () => call<ServerInfo>("GET", "/info"),
-  runs: () => call<RunListItem[]>("GET", "/runs"),
+  runs: (archived = false) => call<RunListItem[]>("GET", `/runs${archived ? "?archived=1" : ""}`),
+  archive: (id: string) => call<RunDetail>("POST", `/runs/${id}/archive`),
+  unarchive: (id: string) => call<RunDetail>("POST", `/runs/${id}/unarchive`),
   run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
   diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
   start: (repo: string, task: string) => call<{ runId: string }>("POST", "/runs", { repo, task }),

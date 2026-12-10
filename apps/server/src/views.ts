@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HumanQuestion, Plan, TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
-import type { CommitPlan, ReviewSummary, RunMeta, RunResult, RunState } from "@factory/orchestrator";
+import { archiveInfo, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
 import type { RunManager } from "./manager.ts";
 
@@ -27,6 +27,7 @@ function listItem(homeDir: string, runId: string, manager: RunManager): RunListI
   const running = manager.isActive(runId);
   const stage = manager.stageOf(runId);
   const branch = state?.branch ?? summary?.branch;
+  const archived = archiveInfo(dir);
   return {
     runId,
     status: running ? "running" : state?.status ?? summary?.status ?? "failed",
@@ -37,15 +38,18 @@ function listItem(homeDir: string, runId: string, manager: RunManager): RunListI
     ...(branch ? { branch } : {}),
     startedAt: meta.startedAt,
     ...(meta.parentRunId ? { parentRunId: meta.parentRunId } : {}),
+    ...(archived ? { archived } : {}),
   };
 }
 
-export function listRunItems(homeDir: string, manager: RunManager): RunListItem[] {
+/** Active (unarchived) runs by default; only archived runs when `archived` is true. */
+export function listRunItems(homeDir: string, manager: RunManager, opts: { archived?: boolean } = {}): RunListItem[] {
   const dir = runsDir(homeDir);
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .map((id) => listItem(homeDir, id, manager))
     .filter((x): x is RunListItem => !!x)
+    .filter((x) => !!x.archived === !!opts.archived)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
@@ -102,6 +106,8 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
       approve: status === "awaiting_approval" && !!commitPlan,
       push: status === "committed",
       cancel: running,
+      archive: !running && !item.archived,
+      unarchive: !!item.archived,
     },
   };
 }

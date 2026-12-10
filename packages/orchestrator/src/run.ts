@@ -39,6 +39,7 @@ export * from "./types.ts";
 export { tierFloor, maxTier } from "./tiering.ts";
 export { reviewPasses } from "./review.ts";
 export * from "./state.ts";
+export * from "./archive.ts";
 export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";

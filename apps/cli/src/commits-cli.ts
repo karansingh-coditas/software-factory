@@ -7,7 +7,10 @@ import { userInfo } from "node:os";
 import { git } from "@factory/git";
 import {
   approveCommits,
+  archiveRun,
   findRunDir,
+  isArchived,
+  unarchiveRun,
   grantPushApproval,
   listRuns,
   loadCommitPlan,
@@ -19,10 +22,26 @@ import {
 } from "@factory/orchestrator";
 import { renderCommitPlan, renderRunState } from "./render.ts";
 
-export function cmdRuns(homeDir: string): number {
-  const runs = listRuns(homeDir);
-  if (!runs.length) console.log("No resumable runs yet.");
+export function cmdRuns(homeDir: string, archived = false): number {
+  const runs = listRuns(homeDir, { archived });
+  if (!runs.length) console.log(archived ? "The archive is empty." : "No resumable runs yet.");
   for (const r of runs) console.log(renderRunState(r));
+  return 0;
+}
+
+/** factory archive <run> / factory unarchive <run> */
+export function cmdArchive(homeDir: string, runRef: string | undefined, restore: boolean): number {
+  if (!runRef) throw new Error(`usage: factory ${restore ? "unarchive" : "archive"} <run>`);
+  const runDir = findRunDir(homeDir, runRef);
+  if (restore) {
+    if (!isArchived(runDir)) throw new Error("That run is not archived");
+    unarchiveRun(runDir);
+    console.log(`Restored ${runDir.split(/[\\/]/).pop()} from the archive.`);
+  } else {
+    if (isArchived(runDir)) throw new Error("That run is already archived");
+    archiveRun(runDir, `${userInfo().username} (cli)`);
+    console.log(`Archived ${runDir.split(/[\\/]/).pop()}. Its data is kept; restore it with: factory unarchive <run>`);
+  }
   return 0;
 }
 

@@ -16,6 +16,8 @@ export interface RunListItem {
   branch?: string;
   startedAt: string;
   parentRunId?: string;
+  /** Present when the run is archived (hidden from the default list; data kept). */
+  archived?: { archivedAt: string; archivedBy: string };
 }
 
 export interface RunDetail extends RunListItem {
@@ -37,6 +39,8 @@ export interface RunDetail extends RunListItem {
     approve: boolean;
     push: boolean;
     cancel: boolean;
+    archive: boolean;
+    unarchive: boolean;
   };
   escalation?: { kind: string; reason: string; acceptedBy?: string };
   commits?: { sha: string; subject: string }[];

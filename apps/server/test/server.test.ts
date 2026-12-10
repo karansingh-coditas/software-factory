@@ -140,6 +140,44 @@ describe("web server API", { timeout: 180_000 }, () => {
     expect((await api<RunDetail>("POST", `/runs/${runId}/approve`)).json.status).toBe("committed");
   });
 
+  it("archives finished runs out of the list without losing data, and restores them", async () => {
+    let reads = 0;
+    let release = false;
+    const { api, finish, source, manager } = await boot((c) => {
+      if (c.role === "triage") return submit(BRIEF);
+      if (c.lastUser.includes("[slow]") && !release) {
+        reads++;
+        return { toolCalls: [{ name: "read", args: { path: "README.md" } }] };
+      }
+      return goodImplementer(c);
+    });
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    await finish(runId);
+
+    const archived = await api<RunDetail>("POST", `/runs/${runId}/archive`);
+    expect(archived.status).toBe(200);
+    expect(archived.json.archived?.archivedBy).toMatch(/\(web\)$/);
+    expect(archived.json.actions).toMatchObject({ archive: false, unarchive: true });
+    expect((await api<{ runId: string }[]>("GET", "/runs")).json.map((r) => r.runId)).not.toContain(runId);
+    expect((await api<{ runId: string }[]>("GET", "/runs?archived=1")).json.map((r) => r.runId)).toEqual([runId]);
+    // Archived runs keep everything: the detail, the diff and the commit plan are still there.
+    const detail = (await api<RunDetail>("GET", `/runs/${runId}`)).json;
+    expect(detail.commitPlan?.commits).toHaveLength(1);
+    expect((await api<string>("GET", `/runs/${runId}/diff`)).json).toContain("slugify");
+    // Archiving twice is harmless; restoring brings it back.
+    expect((await api("POST", `/runs/${runId}/archive`)).status).toBe(200);
+    const restored = await api<RunDetail>("POST", `/runs/${runId}/unarchive`);
+    expect(restored.json.archived).toBeUndefined();
+    expect((await api<{ runId: string }[]>("GET", "/runs")).json.map((r) => r.runId)).toContain(runId);
+
+    // A running run cannot be archived.
+    const { runId: live } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "[slow] Fix slugify" })).json;
+    while (reads === 0) await new Promise((r) => setTimeout(r, 50));
+    expect((await api("POST", `/runs/${live}/archive`)).status).toBe(409);
+    release = true;
+    await manager.wait(live);
+  });
+
   it("cancels a running run at the next stage boundary", async () => {
     let reads = 0;
     const { api, manager, source } = await boot((c) => {

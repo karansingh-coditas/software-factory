@@ -6,7 +6,7 @@ type Navigate = (runId: string) => void;
 
 const formatTokens = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-export function RunView({ runId, onNavigate, onChanged }: { runId: string; onNavigate: Navigate; onChanged: () => void }) {
+export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runId: string; onNavigate: Navigate; onChanged: () => void; archivedInList: boolean }) {
   const [detail, setDetail] = useState<RunDetail>();
   const [events, setEvents] = useState<StreamEvent[]>([]);
   const [streamDone, setStreamDone] = useState(false);
@@ -48,6 +48,11 @@ export function RunView({ runId, onNavigate, onChanged }: { runId: string; onNav
     };
   }, [runId, refresh, onChanged]);
 
+  // The run can be archived/restored from elsewhere (bulk archive in the sidebar): stay in sync.
+  useEffect(() => {
+    if (detail && !!detail.archived !== archivedInList) void refresh();
+  }, [archivedInList, detail, refresh]);
+
   if (error && !detail) return <div className="page"><div className="error">{error}</div></div>;
   if (!detail) return <div className="page"><div className="muted">Loading…</div></div>;
 
@@ -82,7 +87,22 @@ export function RunView({ runId, onNavigate, onChanged }: { runId: string; onNav
             <span className="hint">Stops at the next stage boundary; nothing is committed.</span>
           </div>
         ) : null}
+        {detail.actions.archive ? (
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn" onClick={() => void after(api.archive(runId))}>Archive</button>
+            <span className="hint">Hides the run from the list. Nothing is deleted; you can restore it from the archive.</span>
+          </div>
+        ) : null}
       </div>
+
+      {detail.archived ? (
+        <div className="card archived-banner row">
+          <span className="grow">
+            <b>Archived</b> {new Date(detail.archived.archivedAt).toLocaleString()} by {detail.archived.archivedBy}. Its data is kept.
+          </span>
+          <button className="btn" onClick={() => void after(api.unarchive(runId))}>Restore to runs</button>
+        </div>
+      ) : null}
 
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
       <Details detail={detail} events={events} />

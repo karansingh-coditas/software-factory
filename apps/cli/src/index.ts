@@ -18,7 +18,7 @@ import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
-import { cmdApprove, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
+import { cmdApprove, cmdArchive, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
 import { RunManager } from "../../server/src/manager.ts";
 import { startServer } from "../../server/src/server.ts";
 
@@ -35,7 +35,8 @@ const USAGE = `Usage:
     factory serve [--port 4317]                          start the web UI on http://127.0.0.1:<port>
 
   After a run
-    factory runs                                         list runs
+    factory runs [--archived]                            list runs (or the archive)
+    factory archive <run> / factory unarchive <run>      hide a run from the list / restore it (data is kept)
     factory commits <run>                                show the commit plan
     factory commits <run> set <C#> --subject "..." [--body "..."]
     factory commits <run> merge <C#>                     merge a commit into the next one
@@ -78,6 +79,7 @@ async function main(argv: string[]): Promise<number> {
       subject: { type: "string" },
       body: { type: "string" },
       confirm: { type: "string" },
+      archived: { type: "boolean" },
       port: { type: "string", default: "4317" },
       help: { type: "boolean", short: "h" },
     },
@@ -133,7 +135,11 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "runs":
-      return cmdRuns(config.homeDir);
+      return cmdRuns(config.homeDir, !!values.archived);
+    case "archive":
+      return cmdArchive(config.homeDir, positionals[1], false);
+    case "unarchive":
+      return cmdArchive(config.homeDir, positionals[1], true);
     case "commits":
       return cmdCommits(config.homeDir, positionals.slice(1), { ...(values.subject !== undefined ? { subject: values.subject } : {}), ...(values.body !== undefined ? { body: values.body } : {}) });
     case "approve":

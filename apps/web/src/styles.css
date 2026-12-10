@@ -61,7 +61,13 @@ code, pre { font-family: var(--mono); font-size: 12.5px; }
 
 .sidebar { border-right: 1px solid var(--border); background: var(--panel); overflow: auto; display: flex; flex-direction: column; }
 .sidebar-head { padding: 14px; border-bottom: 1px solid var(--border); }
-.run-list { list-style: none; margin: 0; padding: 6px; }
+.run-list { list-style: none; margin: 0; padding: 6px; flex: 1; }
+.sidebar-foot { padding: 10px 14px 14px; border-top: 1px solid var(--border); }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; background: var(--panel-2); border-radius: 8px; padding: 3px; gap: 3px; }
+.segmented button { border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-weight: 550; color: var(--muted); }
+.segmented button.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+.segmented .count { font-weight: 400; opacity: 0.75; margin-left: 2px; }
+.archived-banner { background: var(--panel-2); color: var(--muted); }
 .run-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 10px; border-radius: 8px; cursor: pointer; }
 .run-item:hover { background: var(--panel-2); }
 .run-item.active { background: var(--accent-soft); }

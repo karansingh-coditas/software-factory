@@ -13,15 +13,23 @@ function useRoute(): [string, (r: string) => void] {
   return [route, (r) => (location.hash = r)];
 }
 
+/** Finished with nothing left for a human to do: safe to sweep into the archive in bulk. */
+const FINISHED = new Set(["pushed", "failed", "cancelled", "no_changes", "validation_failed", "blocked_by_hygiene"]);
+
 export function App() {
   const [route, go] = useRoute();
   const [runs, setRuns] = useState<RunListItem[]>([]);
+  const [archived, setArchived] = useState<RunListItem[]>([]);
+  const [view, setView] = useState<"runs" | "archive">("runs");
   const [info, setInfo] = useState<ServerInfo>();
   const [error, setError] = useState<string>();
+  const [sweeping, setSweeping] = useState(false);
 
   const loadRuns = useCallback(async () => {
     try {
-      setRuns(await api.runs());
+      const [active, arch] = await Promise.all([api.runs(false), api.runs(true)]);
+      setRuns(active);
+      setArchived(arch);
       setError(undefined);
     } catch (e) {
       setError((e as Error).message);
@@ -37,6 +45,21 @@ export function App() {
 
   const runId = /^\/runs\/([\w-]+)/.exec(route)?.[1];
   const openRun = useCallback((id: string) => go(`/runs/${id}`), [go]);
+  const finished = runs.filter((r) => FINISHED.has(r.status));
+  const list = view === "runs" ? runs : archived;
+
+  const archiveFinished = async () => {
+    if (!window.confirm(`Archive ${finished.length} finished run${finished.length === 1 ? "" : "s"}? Runs waiting for you are kept. Nothing is deleted.`)) return;
+    setSweeping(true);
+    try {
+      for (const r of finished) await api.archive(r.runId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSweeping(false);
+      await loadRuns();
+    }
+  };
 
   return (
     <div className="app">
@@ -48,25 +71,42 @@ export function App() {
       <aside className="sidebar">
         <div className="sidebar-head">
           <button className="btn primary block" onClick={() => go("/new")}>+ New run</button>
+          <div className="segmented" role="tablist" style={{ marginTop: 10 }}>
+            <button role="tab" aria-selected={view === "runs"} className={view === "runs" ? "active" : ""} onClick={() => setView("runs")}>
+              Runs <span className="count">{runs.length}</span>
+            </button>
+            <button role="tab" aria-selected={view === "archive"} className={view === "archive" ? "active" : ""} onClick={() => setView("archive")}>
+              Archive <span className="count">{archived.length}</span>
+            </button>
+          </div>
         </div>
         {!TOKEN ? <div className="error" style={{ margin: 10 }}>No session token. Open the UI from the URL printed by <code>factory serve</code>.</div> : null}
         {error ? <div className="error" style={{ margin: 10 }}>{error}</div> : null}
-        {runs.length === 0 && !error ? <div className="empty">No runs yet.</div> : null}
+        {list.length === 0 && !error ? (
+          <div className="empty">{view === "runs" ? "No runs yet." : "The archive is empty. Archived runs keep all their data and can be restored."}</div>
+        ) : null}
         <ul className="run-list">
-          {runs.map((r) => (
+          {list.map((r) => (
             <li key={r.runId}>
               <button className={`run-item ${r.runId === runId ? "active" : ""}`} onClick={() => openRun(r.runId)}>
                 <div className="title">{r.summary ?? r.task.split("\n")[0]}</div>
                 <div className="meta">
                   <StatusPill status={r.status} stage={r.stage} />
-                  <span>{timeAgo(r.startedAt)}</span>
+                  <span>{timeAgo(view === "archive" && r.archived ? r.archived.archivedAt : r.startedAt)}</span>
                 </div>
               </button>
             </li>
           ))}
         </ul>
+        {view === "runs" && finished.length > 0 ? (
+          <div className="sidebar-foot">
+            <button className="btn block" disabled={sweeping} onClick={() => void archiveFinished()}>
+              {sweeping ? "Archiving…" : `Archive ${finished.length} finished run${finished.length === 1 ? "" : "s"}`}
+            </button>
+          </div>
+        ) : null}
       </aside>
-      <main>{runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
+      <main>{runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
     </div>
   );
 }

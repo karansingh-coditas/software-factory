@@ -58,9 +58,12 @@ async function main() {
       }
       throw new Error(`Timed out waiting for "${text}"`);
     };
-    const click = (label: string) =>
+    const click = (label: string, mode: "prefix" | "exact" | "includes" = "prefix") =>
       evaluate(`(() => {
-        const b = [...document.querySelectorAll("button")].find((x) => x.innerText.trim().startsWith(${JSON.stringify(label)}));
+        const t = (x) => x.innerText.replace(/\\s+/g, " ").trim();
+        const want = ${JSON.stringify(label)};
+        const b = [...document.querySelectorAll("button")].find((x) =>
+          ${JSON.stringify(mode)} === "exact" ? t(x) === want : ${JSON.stringify(mode)} === "includes" ? t(x).includes(want) : t(x).startsWith(want));
         if (!b) throw new Error("no button " + ${JSON.stringify(label)});
         if (b.disabled) throw new Error("button disabled: " + ${JSON.stringify(label)});
         b.click();
@@ -121,6 +124,30 @@ async function main() {
     await click("Accept the change as-is");
     await waitForText("Review the commits, then approve");
     await shot("j6-accepted");
+
+    // 6. Archive the pushed run from its page, find it in the Archive tab, restore it.
+    await go(`/runs/${demo.ids.pushed}`);
+    await waitForText("was pushed to");
+    await click("Archive", "exact"); // the run page's button
+    await waitForText("Restore to runs");
+    await evaluate(`[...document.querySelectorAll(".segmented button")][1].click()`); // sidebar "Archive" tab
+    await waitForText("Archived ");
+    await shot("j7-archive-tab");
+    await click("Restore to runs");
+    await waitForText("Archive");
+    await evaluate(`new Promise((r) => setTimeout(r, 4500))`); // sidebar refresh interval
+    const archivedCount = await evaluate<string>(`[...document.querySelectorAll(".segmented button")][1].innerText`);
+    if (!/Archive\s*0/.test(archivedCount)) throw new Error(`expected an empty archive after restore, got "${archivedCount}"`);
+
+    // 7. Bulk-archive every finished run (the confirm dialog is accepted automatically).
+    await evaluate(`[...document.querySelectorAll(".segmented button")][0].click()`); // sidebar "Runs" tab
+    await evaluate(`window.confirm = () => true`);
+    await click("finished run", "includes");
+    await evaluate(`new Promise((r) => setTimeout(r, 4500))`);
+    await waitForText("Restore to runs"); // the open (now archived) run's page updated itself
+    await shot("j8-bulk-archived");
+    const counts = await evaluate<string>(`[...document.querySelectorAll(".segmented button")].map((b) => b.innerText).join(" | ")`);
+    console.log(`sidebar after bulk archive: ${counts}`);
     ws.close();
     console.log("JOURNEY OK");
   } finally {

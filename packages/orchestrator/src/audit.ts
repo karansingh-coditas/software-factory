@@ -15,6 +15,7 @@ export type AuditAction =
   | "push.approve"
   | "push.done"
   | "push.refused"
+  | "pr.create"
   | "run.archive"
   | "run.unarchive"
   | "credential.add"

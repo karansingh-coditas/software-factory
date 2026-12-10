@@ -83,8 +83,30 @@ export interface RunResult {
   hygiene?: HygieneFinding[];
   questions?: TaskBrief["questions"];
   error?: string;
-  usage: { agentCalls: number; inputTokens: number; outputTokens: number };
+  usage: RunUsage;
   durationMs: number;
+}
+
+/** Per-role accounting: which agent roles cost what, and how reliably they produced a result. */
+export interface RoleUsage {
+  /** Model id the role ran on. */
+  model: string;
+  calls: number;
+  /** Calls that ended without a valid result (no_result, error). */
+  failed: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Rejected submit_result attempts and "please submit" re-asks: signs a model struggles with a role. */
+  invalidSubmissions: number;
+  reasks: number;
+  durationMs: number;
+}
+
+export interface RunUsage {
+  agentCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  byRole?: Record<string, RoleUsage>;
 }
 
 export interface RunOptions {
@@ -147,6 +169,9 @@ export interface RunMeta {
   startedAt: string;
   parentRunId?: string;
   trusted?: boolean;
+  /** Model id used by default, and per-role overrides (LLM_MODEL_ID_<ROLE>). */
+  model?: string;
+  roleModels?: Record<string, string>;
 }
 
 export const DEFAULT_IDENTITY: CommitIdentity = { name: "AI Software Factory", email: "factory@localhost" };

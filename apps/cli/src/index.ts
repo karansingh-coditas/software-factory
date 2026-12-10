@@ -18,9 +18,10 @@ import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
-import { cmdApprove, cmdArchive, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
+import { cmdApprove, cmdArchive, cmdCommits, cmdPullRequest, cmdPush, cmdRuns } from "./commits-cli.ts";
 import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
 import { cmdLessons } from "./lessons-cli.ts";
+import { cmdStats } from "./stats-cli.ts";
 import { RunManager } from "../../server/src/manager.ts";
 import { startServer } from "../../server/src/server.ts";
 
@@ -46,11 +47,15 @@ const USAGE = `Usage:
     factory commits <run> set <C#> --subject "..." [--body "..."]
     factory commits <run> merge <C#>                     merge a commit into the next one
     factory approve <run>                                create the planned commits on the factory branch
-    factory push <run> [--confirm <branch>]              push the branch (asks you to type its name)
+    factory push <run> [--confirm <branch>] [--pr [--draft]]   push the branch (asks you to type its name); --pr also opens a PR
+    factory pr <run> [--draft]                           open a GitHub pull request for a pushed run
 
   Evaluation
     factory eval [--task <id,...>] [--context p1|p2] [--review off] [--check-oracles] [--retrieval]
     factory models:qualify [--trials <n>] [--probe <id,...>] [--delay <s>]
+
+  Metrics
+    factory stats [--since <days>] [--repo <name>] [--json]   quality and cost per model, repository and agent role
 
   Learning
     factory lessons [--repo <url|path>]                  what the factory learned about each repository
@@ -99,6 +104,10 @@ async function main(argv: string[]): Promise<number> {
       trust: { type: "boolean" },
       username: { type: "string" },
       limit: { type: "string", default: "50" },
+      since: { type: "string" },
+      json: { type: "boolean" },
+      pr: { type: "boolean" },
+      draft: { type: "boolean" },
       port: { type: "string", default: "4317" },
       help: { type: "boolean", short: "h" },
     },
@@ -195,13 +204,17 @@ async function main(argv: string[]): Promise<number> {
     case "approve":
       return cmdApprove(config.homeDir, positionals[1]);
     case "push":
-      return cmdPush(config.homeDir, positionals[1], values.confirm, config);
+      return cmdPush(config.homeDir, positionals[1], values.confirm, config, values.pr ? { ...(values.draft ? { draft: true } : {}) } : undefined);
+    case "pr":
+      return cmdPullRequest(config, positionals[1], { ...(values.draft ? { draft: true } : {}) });
     case "credentials":
       return cmdCredentials(config, positionals.slice(1), { ...(values.username ? { username: values.username } : {}) });
     case "audit":
       return cmdAudit(config, positionals[1], Number(values.limit));
     case "sandbox":
       return cmdSandbox(config);
+    case "stats":
+      return cmdStats(config, { ...(values.since ? { sinceDays: Number(values.since) } : {}), ...(values.repo ? { repo: values.repo } : {}), ...(values.json ? { json: true } : {}) });
     case "lessons":
       return cmdLessons(config, positionals.slice(1), values.repo);
     case "eval": {

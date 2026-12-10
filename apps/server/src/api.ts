@@ -2,7 +2,12 @@
  * API contract shared by the server and the web UI (the UI imports these types only).
  */
 import type { HumanQuestion, Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
-import type { CommitPlan, ReviewSummary, RunStatus, UnitOutcome } from "@factory/orchestrator";
+import type { CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, UnitOutcome } from "@factory/orchestrator";
+
+/** GET /stats: metrics without the per-run list, plus the most recent runs for the chart. */
+export type StatsResponse = Omit<FactoryStats, "runs"> & {
+  recent: Pick<RunRecord, "runId" | "startedAt" | "repo" | "model" | "status" | "inputTokens" | "outputTokens" | "durationMs">[];
+};
 
 export type DisplayStatus = RunStatus | "running";
 
@@ -38,6 +43,8 @@ export interface RunDetail extends RunListItem {
     editCommits: boolean;
     approve: boolean;
     push: boolean;
+    /** Pushed to GitHub, no PR yet: the user may open one. */
+    pullRequest: boolean;
     cancel: boolean;
     archive: boolean;
     unarchive: boolean;
@@ -46,6 +53,7 @@ export interface RunDetail extends RunListItem {
   commits?: { sha: string; subject: string }[];
   pushedAt?: string;
   remoteUrl?: string | null;
+  pullRequest?: { url: string; number: number; draft: boolean };
   usage?: { agentCalls: number; inputTokens: number; outputTokens: number };
   durationMs?: number;
   filesChanged?: { status: string; path: string }[];

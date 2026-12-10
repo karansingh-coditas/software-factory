@@ -1,7 +1,7 @@
 /** Typed client for the factory server. The session token comes from the served page. */
-import type { RunDetail, RunListItem, ServerInfo } from "../../server/src/api.ts";
+import type { RunDetail, RunListItem, ServerInfo, StatsResponse } from "../../server/src/api.ts";
 
-export type { RunDetail, RunListItem, ServerInfo };
+export type { RunDetail, RunListItem, ServerInfo, StatsResponse };
 
 const metaToken = document.querySelector<HTMLMetaElement>('meta[name="factory-token"]')?.content ?? "";
 // In `vite dev` the page is not served by the factory; allow ?token=... in the URL instead.
@@ -27,6 +27,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   info: () => call<ServerInfo>("GET", "/info"),
+  pullRequest: (id: string, draft: boolean) => call<{ pullRequest: { url: string } }>("POST", `/runs/${id}/pr`, { draft }),
+  stats: (sinceDays?: number) => call<StatsResponse>("GET", `/stats${sinceDays ? `?since=${sinceDays}` : ""}`),
   runs: (archived = false) => call<RunListItem[]>("GET", `/runs${archived ? "?archived=1" : ""}`),
   archive: (id: string) => call<RunDetail>("POST", `/runs/${id}/archive`),
   unarchive: (id: string) => call<RunDetail>("POST", `/runs/${id}/unarchive`),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, TOKEN, type RunListItem, type ServerInfo } from "./api.ts";
 import { StatusPill, timeAgo } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
+import { Metrics } from "./Metrics.tsx";
 
 function useRoute(): [string, (r: string) => void] {
   const [route, setRoute] = useState(() => location.hash.replace(/^#/, "") || "/new");
@@ -70,7 +71,10 @@ export function App() {
       </header>
       <aside className="sidebar">
         <div className="sidebar-head">
-          <button className="btn primary block" onClick={() => go("/new")}>+ New run</button>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn primary" style={{ flex: 1 }} onClick={() => go("/new")}>+ New run</button>
+            <button className={`btn ${route === "/metrics" ? "active" : ""}`} onClick={() => go("/metrics")}>Metrics</button>
+          </div>
           <div className="segmented" role="tablist" style={{ marginTop: 10 }}>
             <button role="tab" aria-selected={view === "runs"} className={view === "runs" ? "active" : ""} onClick={() => setView("runs")}>
               Runs <span className="count">{runs.length}</span>
@@ -106,7 +110,7 @@ export function App() {
           </div>
         ) : null}
       </aside>
-      <main>{runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
+      <main>{route === "/metrics" ? <Metrics onOpen={openRun} /> : runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
     </div>
   );
 }

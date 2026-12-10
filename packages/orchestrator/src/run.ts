@@ -55,6 +55,8 @@ export * from "./lessons.ts";
 export * from "./learn.ts";
 export * from "./scaffold.ts";
 export * from "./milestones.ts";
+export * from "./stats.ts";
+export * from "./pullrequest.ts";
 export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";
@@ -99,7 +101,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
 
   try {
     writeFileSync(join(runDir, "task.md"), opts.task.trim() + "\n");
-    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}), ...(opts.trusted ? { trusted: true } : {}) };
+    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}), ...(opts.trusted ? { trusted: true } : {}), model: opts.rt.config.llm.modelId, ...(Object.keys(opts.rt.config.llm.roleModelIds).length ? { roleModels: opts.rt.config.llm.roleModelIds } : {}) };
     writeFileSync(join(runDir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
 
     // ── PREPARE ──────────────────────────────────────────────────────────────

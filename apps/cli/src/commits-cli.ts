@@ -19,6 +19,9 @@ import {
   mergeIntoNext,
   pushRun,
   credentialFor,
+  createPullRequest,
+  githubTokenFor,
+  parseGitHubRemote,
   saveCommitPlan,
 } from "@factory/orchestrator";
 import { renderCommitPlan, renderRunState } from "./render.ts";
@@ -98,7 +101,7 @@ async function ask(question: string): Promise<string> {
   }
 }
 
-export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined, config?: Pick<FactoryConfig, "homeDir" | "secretKey">): Promise<number> {
+export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined, config?: Pick<FactoryConfig, "homeDir" | "secretKey">, pr?: { draft?: boolean }): Promise<number> {
   if (!runRef) throw new Error("usage: factory push <run> [--confirm <branch>]");
   const state = loadRunState(findRunDir(homeDir, runRef));
   if (state.status === "awaiting_approval") throw new Error(`Approve the commits first: factory approve ${state.runId}`);
@@ -122,5 +125,17 @@ export async function cmdPush(homeDir: string, runRef: string | undefined, confi
   const { output } = await pushRun(state, token, new Date(), auth);
   console.log(`🚀 Pushed ${state.branch} to ${state.remote.name}.`);
   if (output) console.log(output.split("\n").map((l) => `   ${l}`).join("\n"));
+  if (pr && config) return cmdPullRequest(config, state.runId, pr);
+  if (config && parseGitHubRemote(state.remote.url) && state.defaultBranch) console.log(`\nNext:  factory pr ${state.runId}   (open a pull request)`);
+  return 0;
+}
+
+/** Open a pull request for a pushed run (idempotent). */
+export async function cmdPullRequest(config: Pick<FactoryConfig, "homeDir" | "secretKey">, runRef: string | undefined, opts: { draft?: boolean } = {}): Promise<number> {
+  if (!runRef) throw new Error("usage: factory pr <run> [--draft]");
+  const state = loadRunState(findRunDir(config.homeDir, runRef));
+  const token = githubTokenFor(config, state.remote.url);
+  const { pr, created } = await createPullRequest(state, { ...(token ? { token } : {}), ...(opts.draft ? { draft: true } : {}), actor: `${userInfo().username} (cli)` });
+  console.log(`${created ? "🔀 Opened" : "Already open:"} pull request #${pr.number}${pr.draft ? " (draft)" : ""}: ${pr.url}`);
   return 0;
 }

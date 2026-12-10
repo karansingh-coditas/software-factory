@@ -165,3 +165,21 @@ table.list th { color: var(--muted); font-weight: 550; font-size: 12px; }
 .notice.ok { color: var(--ok); background: var(--ok-soft); }
 .notice.warn { color: var(--warn); background: var(--warn-soft); }
 .notice .check { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--fg, inherit); font-weight: 500; }
+/* Metrics page */
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.stat-tile { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.stat-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
+.stat-value { font-size: 24px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.stat-hint { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.table-scroll { overflow-x: auto; }
+table.metrics td.num, table.metrics th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.metrics th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.chart-wrap { position: relative; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--border); stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .bar { fill: var(--accent); opacity: 0.85; }
+.chart .bar.hot { opacity: 1; }
+.chart-tip { position: absolute; top: 0; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; pointer-events: none; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); z-index: 2; }
+.btn.active { border-color: var(--accent); color: var(--accent); }
+.segmented.range { grid-template-columns: repeat(4, auto); }

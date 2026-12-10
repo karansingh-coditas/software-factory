@@ -15,7 +15,7 @@ import type { DiscoveredCommand, RepoProfile } from "@factory/repo-intel";
 import { git } from "@factory/git";
 import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type Sandbox, type ValidationVerdict } from "@factory/validation";
 import type { Static, TSchema } from "typebox";
-import type { RunEvent, RunOptions, Stage } from "./types.ts";
+import type { RunEvent, RunOptions, RunUsage, Stage } from "./types.ts";
 import { renderLessons, type LessonStore } from "./lessons.ts";
 
 export interface RunContext {
@@ -30,7 +30,7 @@ export interface RunContext {
   checkTimeoutMs: number;
   /** Where repository scripts run (set in PREPARE) and the host-side tool dir mounted for them. */
   exec: { sandbox?: Sandbox; toolDir: string };
-  usage: { agentCalls: number; inputTokens: number; outputTokens: number };
+  usage: RunUsage;
   currentStage: Stage;
   emit(e: RunEvent): void;
   save(name: string, data: unknown): void;
@@ -103,7 +103,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     identity: args.identity,
     checkTimeoutMs: opts.checkTimeoutMs ?? 10 * 60_000,
     exec: { toolDir: join(runDir, "tools") },
-    usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0 },
+    usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, byRole: {} },
     currentStage: "prepare",
     emit(e) {
       // Cancellation is honoured at every stage boundary (agents also receive the abort signal).
@@ -132,6 +132,18 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       ctx.usage.agentCalls++;
       ctx.usage.inputTokens += out.usage.inputTokens;
       ctx.usage.outputTokens += out.usage.outputTokens;
+      const llm = opts.rt.config.llm;
+      const r = (ctx.usage.byRole![spec.role] ??= {
+        model: llm.roleModelIds[spec.role.toLowerCase()] ?? llm.modelId,
+        calls: 0, failed: 0, inputTokens: 0, outputTokens: 0, invalidSubmissions: 0, reasks: 0, durationMs: 0,
+      });
+      r.calls++;
+      if (!out.ok) r.failed++;
+      r.inputTokens += out.usage.inputTokens;
+      r.outputTokens += out.usage.outputTokens;
+      r.invalidSubmissions += out.usage.invalidSubmissions;
+      r.reasks += out.usage.reasks;
+      r.durationMs += out.usage.durationMs;
       return out;
     },
     partialValidation: false,

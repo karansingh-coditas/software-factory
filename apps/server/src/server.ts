@@ -25,6 +25,9 @@ import {
   mergeIntoNext,
   pushRun,
   credentialFor,
+  computeStats,
+  createPullRequest,
+  githubTokenFor,
   saveCommitPlan,
   taskWithAnswers,
   taskWithGuidance,
@@ -32,7 +35,7 @@ import {
   type RunResult,
 } from "@factory/orchestrator";
 import { detectContainerEngine } from "@factory/validation";
-import type { ServerInfo } from "./api.ts";
+import type { ServerInfo, StatsResponse } from "./api.ts";
 import { HttpError, RunManager } from "./manager.ts";
 import { listRunItems, runDetail, runDiff, runsDir, storedEvents } from "./views.ts";
 
@@ -42,6 +45,8 @@ export interface ServerOptions {
   webDir?: string;
   port?: number;
   token?: string;
+  /** Test hook: GitHub API base URL. */
+  githubApiBase?: string;
 }
 
 export interface FactoryServer {
@@ -139,6 +144,13 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         };
         return send(res, 200, info);
       }
+      case "GET /stats": {
+        const days = Number(url.searchParams.get("since") ?? "");
+        const { runs, ...rest } = computeStats(homeDir, Number.isFinite(days) && days > 0 ? { sinceDays: days } : {});
+        const recent = runs.filter((r) => r.outcome !== "running").slice(-40).map(({ runId, startedAt, repo, model, status, inputTokens, outputTokens, durationMs }) => ({ runId, startedAt, repo, model, status, inputTokens, outputTokens, durationMs }));
+        const body: StatsResponse = { ...rest, recent };
+        return send(res, 200, body);
+      }
       case "GET /runs":
         return send(res, 200, listRunItems(homeDir, manager, { archived: url.searchParams.get("archived") === "1" }));
       case "POST /runs": {
@@ -219,6 +231,17 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       case "POST /runs/:id/approve": {
         await approveCommits(loadRunState(runDirOf(id)), WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
+      }
+      case "POST /runs/:id/pr": {
+        const body = await readBody(req);
+        const state = loadRunState(runDirOf(id));
+        const { pr } = await createPullRequest(state, {
+          draft: body.draft === true,
+          actor: WEB_ACTOR(),
+          ...(githubTokenFor(manager.config, state.remote.url) ? { token: githubTokenFor(manager.config, state.remote.url)! } : {}),
+          ...(opts.githubApiBase ? { apiBase: opts.githubApiBase } : {}),
+        });
+        return send(res, 200, { pullRequest: pr, detail: await runDetail(homeDir, id, manager) });
       }
       case "POST /runs/:id/push": {
         const body = await readBody(req);

@@ -43,6 +43,8 @@ export interface RunState {
   approvedAt?: string;
   pushedAt?: string;
   pushOutput?: string;
+  /** Pull request opened for the pushed branch. */
+  pullRequest?: import("./pullrequest.ts").PullRequestInfo;
   updatedAt: string;
 }
 

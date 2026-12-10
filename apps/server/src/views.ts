@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HumanQuestion, Plan, TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
-import { archiveInfo, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
+import { archiveInfo, parseGitHubRemote, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
 import type { RunManager } from "./manager.ts";
 
@@ -94,6 +94,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(commits ? { commits } : {}),
     ...(state?.pushedAt ? { pushedAt: state.pushedAt } : {}),
     ...(state ? { remoteUrl: state.remote.url } : {}),
+    ...(state?.pullRequest ? { pullRequest: { url: state.pullRequest.url, number: state.pullRequest.number, draft: state.pullRequest.draft } } : {}),
     ...(summary?.usage ? { usage: summary.usage } : {}),
     ...(summary?.durationMs ? { durationMs: summary.durationMs } : {}),
     ...(summary?.filesChanged ? { filesChanged: summary.filesChanged } : {}),
@@ -107,6 +108,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
       editCommits: status === "awaiting_approval" && !!commitPlan,
       approve: status === "awaiting_approval" && !!commitPlan,
       push: status === "committed",
+      pullRequest: status === "pushed" && !state?.pullRequest && !!state?.defaultBranch && !!parseGitHubRemote(state?.remote.url),
       cancel: running,
       archive: !running && !item.archived,
       unarchive: !!item.archived,

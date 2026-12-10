@@ -118,18 +118,7 @@ function Decision({ detail, onNavigate, after }: { detail: RunDetail; onNavigate
   if (detail.status === "escalated") return <EscalationCard detail={detail} onNavigate={onNavigate} after={after} />;
   if (detail.actions.approve) return <CommitsCard detail={detail} after={after} />;
   if (detail.actions.push) return <PushCard detail={detail} after={after} />;
-  if (detail.status === "pushed") {
-    return (
-      <div className="card decision ok">
-        <h2>🚀 Pushed</h2>
-        <p style={{ margin: 0 }}>
-          <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
-          {detail.pushedAt ? ` at ${new Date(detail.pushedAt).toLocaleString()}` : ""}. Open a pull request from it in your Git host.
-        </p>
-        <CommitList detail={detail} />
-      </div>
-    );
-  }
+  if (detail.status === "pushed") return <PushedCard detail={detail} after={after} />;
   if (detail.actions.retry) return <RetryCard detail={detail} onNavigate={onNavigate} tone={detail.status === "cancelled" || detail.status === "no_changes" ? "info" : "bad"} />;
   return null;
 }
@@ -353,6 +342,43 @@ function PushCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unk
           Push branch
         </button>
       </div>
+    </div>
+  );
+}
+
+function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+  const [draft, setDraft] = useState(false);
+  const { busy, error, run } = useAction();
+  return (
+    <div className="card decision ok">
+      <h2>🚀 Pushed</h2>
+      <p style={{ margin: 0 }}>
+        <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
+        {detail.pushedAt ? ` at ${new Date(detail.pushedAt).toLocaleString()}` : ""}.
+      </p>
+      <CommitList detail={detail} />
+      {detail.pullRequest ? (
+        <p>
+          Pull request{" "}
+          <a href={detail.pullRequest.url} target="_blank" rel="noreferrer">#{detail.pullRequest.number}</a>
+          {detail.pullRequest.draft ? " (draft)" : ""} is open.
+        </p>
+      ) : detail.actions.pullRequest ? (
+        <>
+          <p className="hint">Open a pull request for this branch against the default branch. Its description lists the requirements, commits, checks, review notes and assumptions.</p>
+          {error ? <div className="error" style={{ marginBottom: 8 }}>{error}</div> : null}
+          <div className="row">
+            <button className="btn primary" disabled={busy} onClick={() => void run(() => after(api.pullRequest(detail.runId, draft)))}>
+              {busy ? "Opening…" : "Open pull request"}
+            </button>
+            <label className="row hint" style={{ gap: 6 }}>
+              <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> as draft
+            </label>
+          </div>
+        </>
+      ) : (
+        <p className="hint">Open a pull request from it in your Git host.</p>
+      )}
     </div>
   );
 }

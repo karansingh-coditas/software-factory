@@ -4,3 +4,4 @@ node_modules/
 runs/
 cache/
 *.log
+apps/web/dist/

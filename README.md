@@ -3,7 +3,26 @@
 Autonomous, model-efficient software factory built on the [Pi](https://github.com/earendil-works/pi) agent harness.
 Design: [`BLUEPRINT.md`](BLUEPRINT.md) · Brief: [`writing-block.md`](writing-block.md)
 
-## Status: Phase 4 — commits, approval, guarded push
+## Status: Phase 5 — web UI & human-in-the-loop
+
+```bash
+npm run web:build                    # once (and after UI changes)
+npm run factory -- serve             # → http://127.0.0.1:4317
+```
+
+- **Start runs** from a form (repository URL or local path + what should change).
+- **Watch them live**: stage timeline, activity log (optionally every agent tool call), brief and assumptions, plan and per-unit results, review findings, and the diff.
+- **Decide** where the factory needs a human:
+  - *Questions* — pick an option (the recommended one is preselected) or write your own answer; a follow-up run starts with the answers.
+  - *Escalations* — accept the change as-is (blocking findings stay recorded in the commit message), or retry with guidance.
+  - *Commit plan* — edit subjects/bodies, merge commits, approve.
+  - *Push* — type the branch name to confirm.
+  - *Failures* — retry with guidance. Running runs can be cancelled (stops at the next stage boundary).
+- **Local-only security** until Phase 6: the server listens on 127.0.0.1, rejects foreign `Host` headers (DNS rebinding), and every API call needs a per-process session token that is injected into the page.
+
+Developing the UI without an LLM: `npm run web:demo` starts the server with a scripted model and runs in every state; `tsx apps/server/dev/ui-journey.ts <demo-home> <out-dir>` drives the full journey in headless Chrome and screenshots each step. `npm run web:dev` serves the UI with hot reload against a running `factory serve`.
+
+## Phase 4 — commits, approval, guarded push
 
 The full journey from the brief now works from the CLI:
 
@@ -92,7 +111,9 @@ Every run leaves an audit trail: `events.jsonl`, typed artifacts (brief, baselin
 | `packages/validation` | Runs checks with a scrubbed environment and timeouts, baseline comparison, diff hygiene. |
 | `packages/agents` | Triage, Explorer, Planner, Implementer, Failure Analyst and Reviewer specs/prompts; plan validation; finding normalisation; context packs; `run_check` tool. |
 | `packages/orchestrator` | The run pipeline: tiering, unit loop with snapshots/rollback, review ⇄ correction loop. |
-| `apps/cli` | `run`, `eval`, `config:generate`, `models:qualify`. |
+| `apps/cli` | `run`, `serve`, `runs`, `commits`, `approve`, `push`, `eval`, `config:generate`, `models:qualify`. |
+| `apps/server` | HTTP API + Server-Sent Events, run manager (concurrency cap, cancellation), local-only security. |
+| `apps/web` | React UI: runs, live progress, questions, escalations, commit editor, push approval. |
 | `eval/` | Fixture repos + tasks graded by hidden tests (with gold files for context recall); retrieval benchmark. |
 
 ## Quick start

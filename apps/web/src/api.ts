@@ -1,0 +1,70 @@
+/** Typed client for the factory server. The session token comes from the served page. */
+import type { RunDetail, RunListItem, ServerInfo } from "../../server/src/api.ts";
+
+export type { RunDetail, RunListItem, ServerInfo };
+
+const metaToken = document.querySelector<HTMLMetaElement>('meta[name="factory-token"]')?.content ?? "";
+// In `vite dev` the page is not served by the factory; allow ?token=... in the URL instead.
+export const TOKEN = metaToken && metaToken !== "__FACTORY_TOKEN__" ? metaToken : new URLSearchParams(location.search).get("token") ?? "";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: { "x-factory-token": TOKEN, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  const data = text && res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text;
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string })?.error ?? `HTTP ${res.status}`);
+  return data as T;
+}
+
+export const api = {
+  info: () => call<ServerInfo>("GET", "/info"),
+  runs: () => call<RunListItem[]>("GET", "/runs"),
+  run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
+  diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
+  start: (repo: string, task: string) => call<{ runId: string }>("POST", "/runs", { repo, task }),
+  cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
+  answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),
+  retry: (id: string, guidance: string) => call<{ runId: string }>("POST", `/runs/${id}/retry`, { guidance }),
+  accept: (id: string) => call<RunDetail>("POST", `/runs/${id}/accept`),
+  editCommits: (id: string, commits: { id: string; subject: string; body: string }[]) => call<unknown>("PUT", `/runs/${id}/commit-plan`, { commits }),
+  mergeCommit: (id: string, commitId: string) => call<unknown>("POST", `/runs/${id}/commit-plan/merge`, { id: commitId }),
+  approve: (id: string) => call<RunDetail>("POST", `/runs/${id}/approve`),
+  push: (id: string, confirmBranch: string) => call<{ output: string; detail: RunDetail }>("POST", `/runs/${id}/push`, { confirmBranch }),
+};
+
+export interface StreamEvent {
+  type: string;
+  at: string;
+  [k: string]: unknown;
+}
+
+/** Subscribe to a run's event stream (replay + live). Returns a close function. */
+export function streamRun(id: string, onEvent: (e: StreamEvent) => void, onClosed: () => void): () => void {
+  const es = new EventSource(`/api/runs/${id}/events?token=${encodeURIComponent(TOKEN)}`);
+  es.onmessage = (m) => {
+    try {
+      onEvent(JSON.parse(m.data) as StreamEvent);
+    } catch {
+      /* ignore malformed */
+    }
+  };
+  es.addEventListener("closed", () => {
+    es.close();
+    onClosed();
+  });
+  es.onerror = () => {
+    // The server ends the stream after run_end; EventSource would reconnect and replay. Stop instead.
+    es.close();
+    onClosed();
+  };
+  return () => es.close();
+}

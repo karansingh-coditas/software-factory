@@ -42,6 +42,13 @@ export interface RunContext {
   baseSha?: string;
 }
 
+export class RunCancelled extends Error {
+  constructor() {
+    super("Run cancelled");
+    this.name = "RunCancelled";
+  }
+}
+
 export function createRunContext(args: { opts: RunOptions; runId: string; runDir: string; identity: CommitIdentity }): RunContext {
   const { opts, runId, runDir } = args;
   const ws = join(runDir, "workspace");
@@ -62,6 +69,8 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0 },
     currentStage: "prepare",
     emit(e) {
+      // Cancellation is honoured at every stage boundary (agents also receive the abort signal).
+      if (e.type === "stage" && e.status === "start" && opts.signal?.aborted) throw new RunCancelled();
       if (e.type === "stage" && e.status === "start") ctx.currentStage = e.stage;
       appendFileSync(join(runDir, "events.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
       opts.onEvent?.(e);

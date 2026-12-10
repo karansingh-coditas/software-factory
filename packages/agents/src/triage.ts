@@ -10,6 +10,7 @@ Rules:
 - Restate the request as concrete, testable requirements (R1, R2, ...). Keep the user's exact names for functions, flags, files and messages.
 - Prefer reasonable assumptions over questions. Record each assumption (A1, A2, ...) with its impact.
 - Ask a question ONLY if the task cannot be done safely without the answer. Mark it blocking=true only in that case. Most tasks need no questions.
+- If the request contains answers to earlier questions or guidance from a previous attempt, follow them and do NOT ask about those points again.
 - Pick the tier by expected size: S = one small change in 1-2 files; M = a few files; L = several components; XL = architectural.
 - taskType: bugfix (wrong behaviour), feature (new behaviour), refactor, chore, docs.
 - You may look at files with read/ls/find/grep if the request mentions code you need to understand. Keep it brief.

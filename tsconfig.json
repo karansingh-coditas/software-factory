@@ -16,5 +16,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["packages/*/src", "packages/*/test", "apps/*/src", "apps/*/test", "vitest.config.ts"]
+  "include": ["packages/*/src", "packages/*/test", "apps/cli/src", "apps/cli/test", "apps/server/src", "apps/server/test", "apps/server/dev", "vitest.config.ts"]
 }

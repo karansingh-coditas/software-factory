@@ -34,6 +34,8 @@ export interface RunState {
   /** Snapshot of the reviewed, validated working tree, and its tree id (the commit invariant). */
   finalSnapshot: string;
   finalTreeSha: string;
+  /** Why the run needs a human decision before commits can be approved. */
+  escalation?: { kind: "review"; reason: string; acceptedBy?: string; acceptedAt?: string };
   /** Hygiene found something that must block a push (secret / conflict marker). */
   hygieneBlocking: boolean;
   /** Commits created on approval (oldest first). */

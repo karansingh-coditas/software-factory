@@ -2,6 +2,7 @@
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "@factory/config";
 import { git } from "@factory/git";
 import type { RunEvent } from "@factory/orchestrator";
@@ -12,7 +13,7 @@ import { materializeFixture } from "../src/eval.ts";
 
 export type { MockTurn };
 
-export const EVAL_ROOT = resolve(__dirname, "../../../eval");
+export const EVAL_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../../eval");
 export const TASK = "slugify leaves a trailing hyphen when the title ends with punctuation. Fix it.";
 
 export const BRIEF = {

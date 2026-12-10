@@ -97,6 +97,17 @@ export function saveCommitPlan(state: RunState, plan: CommitPlan): void {
   writeFileSync(commitPlanPath(state), JSON.stringify(plan, null, 2) + "\n");
 }
 
+/**
+ * A human accepts an escalated change as-is (blocking review findings stay recorded in the commit
+ * message). The run then proceeds to normal approval; nothing is committed by accepting.
+ */
+export function acceptEscalation(state: RunState, by: string): RunState {
+  if (state.status !== "escalated" || !state.escalation) throw new Error(`Run ${state.runId} is ${state.status}; there is no escalation to accept`);
+  const next: RunState = { ...state, status: "awaiting_approval", escalation: { ...state.escalation, acceptedBy: by, acceptedAt: new Date().toISOString() } };
+  saveRunState(next);
+  return next;
+}
+
 /** Approve: validate the (possibly edited) plan, compose the commits, verify, record. */
 export async function approveCommits(state: RunState): Promise<{ state: RunState; shas: string[] }> {
   if (state.status !== "awaiting_approval") throw new Error(`Run ${state.runId} is ${state.status}, not awaiting approval`);

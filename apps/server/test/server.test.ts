@@ -1,0 +1,159 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { git } from "@factory/git";
+import { BRIEF, closeMock, goodImplementer, setup, submit, type Conversation } from "../../cli/test/harness.ts";
+import type { RunDetail } from "../src/api.ts";
+import { RunManager } from "../src/manager.ts";
+import { startServer, type FactoryServer } from "../src/server.ts";
+
+let srv: FactoryServer | undefined;
+afterEach(async () => {
+  await srv?.close();
+  srv = undefined;
+  await closeMock();
+});
+
+async function boot(script: (c: Conversation) => ReturnType<typeof submit> | undefined, custom: Conversation["role"][] = []) {
+  const s = await setup(script, "node-strings", custom);
+  const manager = new RunManager(s.rt, { runDefaults: { maxReviewRounds: 1 } });
+  srv = await startServer({ manager });
+  const api = async <T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; json: T }> => {
+    const res = await fetch(`${srv!.url}/api${path}`, {
+      method,
+      headers: { "x-factory-token": srv!.token, "content-type": "application/json", ...headers },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    return { status: res.status, json: (text && res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text) as T };
+  };
+  const finish = async (runId: string) => {
+    await manager.wait(runId);
+    return (await api<RunDetail>("GET", `/runs/${runId}`)).json;
+  };
+  return { ...s, manager, api, finish };
+}
+
+describe("web server API", { timeout: 180_000 }, () => {
+  it("requires the session token and a local Host header", async () => {
+    const { api } = await boot(() => undefined);
+    expect((await fetch(`${srv!.url}/api/runs`)).status).toBe(401);
+    expect((await api("GET", "/runs", undefined, { "x-factory-token": "wrong" })).status).toBe(401);
+    expect((await api("GET", "/runs")).status).toBe(200);
+    // DNS-rebinding style request: right token, foreign Host.
+    const http = await import("node:http");
+    const status = await new Promise<number>((resolve) => {
+      const req = http.request(`${srv!.url}/api/runs`, { headers: { host: "evil.example.com", "x-factory-token": srv!.token } }, (res) => resolve(res.statusCode!));
+      req.end();
+    });
+    expect(status).toBe(421);
+    expect((await fetch(`${srv!.url}/api/runs?token=${srv!.token}`)).status).toBe(200);
+  });
+
+  it("runs the full journey over HTTP: start, stream, edit commit, approve, confirmed push", async () => {
+    const { api, finish, source, mainBefore } = await boot((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
+    const bad = await api("POST", "/runs", { repo: "Z:/definitely/not/here", task: "x" });
+    expect(bad.status).toBe(400);
+
+    const started = await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify trailing hyphen" });
+    expect(started.status).toBe(201);
+    const { runId } = started.json;
+    const detail = await finish(runId);
+    expect(detail.status).toBe("awaiting_approval");
+    expect(detail.actions).toMatchObject({ editCommits: true, approve: true, push: false, cancel: false });
+    expect(detail.brief?.summary).toBe(BRIEF.summary);
+    expect(detail.commitPlan?.commits).toHaveLength(1);
+
+    // The event stream replays the whole run, ending with run_end.
+    const events = (await (await fetch(`${srv!.url}/api/runs/${runId}/events?token=${srv!.token}`)).text())
+      .split("\n\n").filter((b) => b.startsWith("data: ")).map((b) => JSON.parse(b.slice(6)));
+    expect(events.some((e) => e.type === "stage" && e.stage === "triage")).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: "run_end", status: "awaiting_approval" });
+
+    const diff = await api<string>("GET", `/runs/${runId}/diff`);
+    expect(diff.json).toContain("+    .replace(/^-+|-+$/g, \"\");");
+
+    const edited = await api<{ commits: { subject: string; editedByUser: boolean }[] }>("PUT", `/runs/${runId}/commit-plan`, { commits: [{ id: "C1", subject: "fix(strings): trim hyphens in slugify" }] });
+    expect(edited.json.commits[0]).toMatchObject({ subject: "fix(strings): trim hyphens in slugify", editedByUser: true });
+
+    const approved = await api<RunDetail>("POST", `/runs/${runId}/approve`);
+    expect(approved.json.status).toBe("committed");
+    expect(approved.json.commits?.map((c) => c.subject)).toEqual(["fix(strings): trim hyphens in slugify"]);
+    expect(approved.json.actions.push).toBe(true);
+
+    const wrong = await api("POST", `/runs/${runId}/push`, { confirmBranch: "main" });
+    expect(wrong.status).toBe(400);
+    const pushed = await api<{ detail: RunDetail }>("POST", `/runs/${runId}/push`, { confirmBranch: approved.json.branch });
+    expect(pushed.status).toBe(200);
+    expect(pushed.json.detail.status).toBe("pushed");
+    expect((await git(source, ["rev-parse", `refs/heads/${approved.json.branch}`])).stdout.trim()).toBe(approved.json.commits![0]!.sha);
+    expect((await git(source, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
+
+    const list = await api<{ runId: string; status: string }[]>("GET", "/runs");
+    expect(list.json.find((r) => r.runId === runId)?.status).toBe("pushed");
+  });
+
+  it("answers clarifying questions by starting a follow-up run that carries the answers", async () => {
+    const question = {
+      id: "Q1", kind: "decision", context: "Two styles", question: "Keep unicode letters?", blocking: true,
+      options: [{ id: "keep", label: "Keep them", tradeoffs: "i18n friendly" }, { id: "strip", label: "Strip them", tradeoffs: "ASCII only" }],
+    };
+    let triageCalls = 0;
+    const { api, finish, source } = await boot((c) => {
+      if (c.role !== "triage") return goodImplementer(c);
+      triageCalls++;
+      return submit(c.lastUser.includes("Answers to your earlier questions") ? BRIEF : { ...BRIEF, questions: [question] });
+    });
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    const first = await finish(runId);
+    expect(first.status).toBe("needs_input");
+    expect(first.actions.answer).toBe(true);
+    expect(first.questions?.[0]?.question).toBe("Keep unicode letters?");
+
+    expect((await api("POST", `/runs/${runId}/answer`, { answers: {} })).status).toBe(400); // blocking question unanswered
+    const follow = await api<{ runId: string }>("POST", `/runs/${runId}/answer`, { answers: { Q1: "strip" } });
+    expect(follow.status).toBe(201);
+    const child = await finish(follow.json.runId);
+    expect(child.parentRunId).toBe(runId);
+    expect(child.status).toBe("awaiting_approval");
+    expect(child.task).toMatch(/Answers to your earlier questions[\s\S]*Keep unicode letters\?\s+Answer: Strip them \(ASCII only\)/);
+    expect(triageCalls).toBe(2);
+  });
+
+  it("lets a human accept an escalated change, then approve it", async () => {
+    const { api, finish, source } = await boot((c) => {
+      if (c.role === "triage") return submit(BRIEF);
+      if (c.role === "reviewer") return submit({ findings: [], coverage: [{ requirementId: "R1", status: "missing", evidence: "not convinced" }] });
+      if (/Reviewers found problems/.test(c.lastUser)) return submit({ unitId: "review", status: "done", filesChanged: ["src/strings.js"], summary: "no-op", testsAddedOrUpdated: [] });
+      return goodImplementer(c);
+    }, ["reviewer"]);
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    const d = await finish(runId);
+    expect(d.status).toBe("escalated");
+    expect(d.actions).toMatchObject({ accept: true, retry: true, approve: false });
+    expect(d.escalation?.reason).toMatch(/Blocking review findings remain/);
+    expect(d.commitPlan?.commits.at(-1)?.body).toMatch(/Review notes \(accepted\)/);
+
+    const accepted = await api<RunDetail>("POST", `/runs/${runId}/accept`);
+    expect(accepted.json.status).toBe("awaiting_approval");
+    expect(accepted.json.escalation?.acceptedBy).toMatch(/\(web\)$/);
+    expect((await api<RunDetail>("POST", `/runs/${runId}/approve`)).json.status).toBe("committed");
+  });
+
+  it("cancels a running run at the next stage boundary", async () => {
+    let reads = 0;
+    const { api, manager, source } = await boot((c) => {
+      if (c.role === "triage") return submit(BRIEF);
+      reads++;
+      return { toolCalls: [{ name: "read", args: { path: "README.md" } }] }; // never finishes on its own
+    });
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    while (reads === 0) await new Promise((r) => setTimeout(r, 50));
+    expect((await api("POST", `/runs/${runId}/cancel`)).status).toBe(202);
+    const result = await manager.wait(runId);
+    expect(result?.status).toBe("cancelled");
+    expect((await api("POST", `/runs/${runId}/cancel`)).status).toBe(409);
+    const log = readFileSync(join(result!.runDir, "events.jsonl"), "utf8");
+    expect(log).toContain('"type":"run_end","status":"cancelled"');
+  });
+});

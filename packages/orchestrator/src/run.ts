@@ -27,10 +27,10 @@ import {
 import { cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, commandFor, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import { checkDiffHygiene, passed, runCommand, type CommandResult } from "@factory/validation";
-import { createRunContext } from "./context.ts";
+import { createRunContext, RunCancelled } from "./context.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
-import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunOptions, type RunResult, type RunStatus, type Stage } from "./types.ts";
+import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunMeta, type RunOptions, type RunResult, type RunStatus, type Stage } from "./types.ts";
 import { executeUnits } from "./units.ts";
 import { approveCommits, prepareCommitPlan } from "./commits.ts";
 import { saveRunState, type RunState } from "./state.ts";
@@ -39,6 +39,7 @@ export * from "./types.ts";
 export { tierFloor, maxTier } from "./tiering.ts";
 export { reviewPasses } from "./review.ts";
 export * from "./state.ts";
+export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";
 export * from "./push.ts";
@@ -46,7 +47,7 @@ export { composeCommits, renderMessage } from "./compose.ts";
 
 export async function runTask(opts: RunOptions): Promise<RunResult> {
   const started = Date.now();
-  const runId = newRunId();
+  const runId = opts.runId ?? newRunId();
   const runDir = join(opts.rt.config.homeDir, "runs", runId);
   for (const d of ["artifacts", "logs", "pi-sessions"]) mkdirSync(join(runDir, d), { recursive: true });
   const ctx = createRunContext({ opts, runId, runDir, identity: opts.identity ?? DEFAULT_IDENTITY });
@@ -66,6 +67,8 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
 
   try {
     writeFileSync(join(runDir, "task.md"), opts.task.trim() + "\n");
+    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}) };
+    writeFileSync(join(runDir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
 
     // ── PREPARE ──────────────────────────────────────────────────────────────
     emit({ type: "stage", stage: "prepare", status: "start", detail: opts.source });
@@ -234,11 +237,6 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     writeFileSync(join(runDir, "artifacts", "change.patch"), diff.patch);
     if (diff.files.length === 0) return finish("no_changes", { error: "No unit made any change." });
     const remainingBlocking = result.review?.remaining.filter((f) => f.severity === "blocking") ?? [];
-    if (remainingBlocking.length) {
-      return finish("escalated", {
-        error: `Blocking review findings remain after ${result.review!.rounds} round(s): ${remainingBlocking.map((f) => `${f.file ?? f.requirementId ?? ""} ${f.problem}`).join("; ")}. Nothing committed.`,
-      });
-    }
     emit({ type: "stage", stage: "hygiene", status: "start" });
     const hygiene = checkDiffHygiene(diff.patch, diff.files, { knownSecrets: secrets, isTestFile });
     result.hygiene = hygiene;
@@ -256,10 +254,16 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     // The reviewed, validated tree is the invariant every composed commit sequence must end in.
     const final = await snapshotWorkspace(ws, runId, "final", head, ctx.identity);
     const done = units.outcomes.filter((u) => u.status === "done" && u.snapshot);
+    // Blocking findings left after the last correction round: everything is prepared (reviewed tree,
+    // commit plan with the findings recorded), but a human must accept before anything is committed.
+    const escalationReason = remainingBlocking.length
+      ? `Blocking review findings remain after ${result.review!.rounds} round(s): ${remainingBlocking.map((f) => `${f.file ?? f.requirementId ?? ""} ${f.problem}`).join("; ")}`
+      : undefined;
     const state: RunState = {
       version: 1,
       runId,
-      status: "awaiting_approval",
+      status: escalationReason ? "escalated" : "awaiting_approval",
+      ...(escalationReason ? { escalation: { kind: "review" as const, reason: escalationReason } } : {}),
       source: opts.source,
       runDir,
       workspaceDir: ws,
@@ -285,6 +289,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     const commitPlan = await prepareCommitPlan(state, opts.task, (spec, prompt) => ctx.agent(spec, prompt), result.review?.remaining ?? []);
     result.commitPlan = commitPlan;
     emit({ type: "stage", stage: "commit", status: "done", detail: `${commitPlan.commits.length} commit(s) planned: ${commitPlan.commits.map((c) => c.subject).join(" | ")}` });
+    if (escalationReason) return finish("escalated", { error: `${escalationReason.replace(/[.\s]+$/, "")}. Nothing committed; a human can accept the change as-is (findings are recorded in the commit message), retry with guidance, or abandon.` });
     if (!opts.autoCommit) return finish("awaiting_approval");
 
     const approved = await approveCommits(state);
@@ -296,6 +301,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     const message = (await git(ws, ["log", "-1", "--format=%B", last])).stdout;
     return finish("committed", { commitSha: last, commitShas: approved.shas, commitMessage: message });
   } catch (err) {
+    if (err instanceof RunCancelled || opts.signal?.aborted) return finish("cancelled", { error: "Run cancelled" });
     return fail(ctx.currentStage, err instanceof Error ? err.message : String(err));
   }
 }

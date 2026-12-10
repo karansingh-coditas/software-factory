@@ -1,0 +1,58 @@
+/**
+ * API contract shared by the server and the web UI (the UI imports these types only).
+ */
+import type { HumanQuestion, Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
+import type { CommitPlan, ReviewSummary, RunStatus, UnitOutcome } from "@factory/orchestrator";
+
+export type DisplayStatus = RunStatus | "running";
+
+export interface RunListItem {
+  runId: string;
+  status: DisplayStatus;
+  stage?: string;
+  source: string;
+  task: string;
+  summary?: string;
+  branch?: string;
+  startedAt: string;
+  parentRunId?: string;
+}
+
+export interface RunDetail extends RunListItem {
+  running: boolean;
+  error?: string;
+  tier?: Tier;
+  brief?: TaskBrief;
+  plan?: Plan;
+  units?: UnitOutcome[];
+  review?: ReviewSummary;
+  questions?: HumanQuestion[];
+  commitPlan?: CommitPlan;
+  /** The run's state allows these actions now. */
+  actions: {
+    answer: boolean;
+    accept: boolean;
+    retry: boolean;
+    editCommits: boolean;
+    approve: boolean;
+    push: boolean;
+    cancel: boolean;
+  };
+  escalation?: { kind: string; reason: string; acceptedBy?: string };
+  commits?: { sha: string; subject: string }[];
+  pushedAt?: string;
+  remoteUrl?: string | null;
+  usage?: { agentCalls: number; inputTokens: number; outputTokens: number };
+  durationMs?: number;
+  filesChanged?: { status: string; path: string }[];
+  checks?: { kind: string; verdict: string }[];
+  assumptions?: TaskBrief["assumptions"];
+  findings?: ReviewFinding[];
+}
+
+export interface ServerInfo {
+  model: string;
+  provider: string;
+  homeDir: string;
+  maxConcurrent: number;
+}

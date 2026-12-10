@@ -19,6 +19,8 @@ import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
 import { cmdApprove, cmdCommits, cmdPush, cmdRuns } from "./commits-cli.ts";
+import { RunManager } from "../../server/src/manager.ts";
+import { startServer } from "../../server/src/server.ts";
 
 const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../eval");
 
@@ -28,6 +30,9 @@ const USAGE = `Usage:
     factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--auto-commit]
         Clone, understand, plan, implement, review. Stops with a commit plan awaiting your approval
         (--auto-commit creates the commits right away). Never pushes.
+
+  Web UI
+    factory serve [--port 4317]                          start the web UI on http://127.0.0.1:<port>
 
   After a run
     factory runs                                         list runs
@@ -73,6 +78,7 @@ async function main(argv: string[]): Promise<number> {
       subject: { type: "string" },
       body: { type: "string" },
       confirm: { type: "string" },
+      port: { type: "string", default: "4317" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -114,6 +120,17 @@ async function main(argv: string[]): Promise<number> {
       });
       console.log(renderResult(result));
       return result.status === "committed" || result.status === "awaiting_approval" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
+    }
+    case "serve": {
+      const rt = await createFactoryPiRuntime(config);
+      const manager = new RunManager(rt, { maxConcurrent: Number(process.env.FACTORY_MAX_CONCURRENT_RUNS ?? 2), runDefaults: { rateLimit } });
+      const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+      const srv = await startServer({ manager, webDir, port: Number(values.port) });
+      console.log(`Software Factory UI: ${srv.url}   (model ${config.llm.provider}/${config.llm.modelId})`);
+      if (!existsSync(join(webDir, "index.html"))) console.log("  The UI is not built yet: npm run web:build (the API is available meanwhile).");
+      console.log("  Listening on 127.0.0.1 only. Press Ctrl+C to stop.");
+      await new Promise<void>((done) => process.once("SIGINT", () => void srv.close().then(done)));
+      return 0;
     }
     case "runs":
       return cmdRuns(config.homeDir);

@@ -28,6 +28,7 @@ export type RunStatus =
   | "validation_failed"
   | "no_changes"
   | "blocked_by_hygiene"
+  | "cancelled"
   | "failed";
 
 export interface UnitOutcome {
@@ -110,8 +111,21 @@ export interface RunOptions {
    * Pushing is never automatic.
    */
   autoCommit?: boolean;
+  /** Use this run id instead of generating one (lets a caller know the id before the run starts). */
+  runId?: string;
+  /** The run this one follows up (answers to its questions, or a retry with guidance). */
+  parentRunId?: string;
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
+}
+
+/** Written when a run starts (runs/<id>/meta.json): enough to list and describe any run. */
+export interface RunMeta {
+  runId: string;
+  source: string;
+  task: string;
+  startedAt: string;
+  parentRunId?: string;
 }
 
 export const DEFAULT_IDENTITY: CommitIdentity = { name: "AI Software Factory", email: "factory@localhost" };

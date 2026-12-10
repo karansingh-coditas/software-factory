@@ -70,6 +70,7 @@ export function renderResult(r: RunResult): string {
     escalated: "🟠 Escalated — needs a human decision, nothing committed",
     awaiting_approval: "📝 Ready — review the commit plan, then approve",
     pushed: "🚀 Pushed",
+    cancelled: "⏹ Cancelled",
     blocked_by_hygiene: "⛔ Blocked by diff hygiene — nothing committed",
     failed: "❌ Run failed",
   };

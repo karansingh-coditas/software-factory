@@ -1,0 +1,44 @@
+import { TaskBrief } from "@factory/core";
+import type { AgentSpec } from "@factory/pi-runtime";
+import { renderRepoSummary, type RepoProfile } from "@factory/repo-intel";
+
+export const TRIAGE_SYSTEM_PROMPT = `You are the Triage agent of an autonomous software factory.
+
+Your job: turn a user's change request into a precise task brief for an engineer who will implement it in an existing repository.
+
+Rules:
+- Restate the request as concrete, testable requirements (R1, R2, ...). Keep the user's exact names for functions, flags, files and messages.
+- Prefer reasonable assumptions over questions. Record each assumption (A1, A2, ...) with its impact.
+- Ask a question ONLY if the task cannot be done safely without the answer. Mark it blocking=true only in that case. Most tasks need no questions.
+- Pick the tier by expected size: S = one small change in 1-2 files; M = a few files; L = several components; XL = architectural.
+- taskType: bugfix (wrong behaviour), feature (new behaviour), refactor, chore, docs.
+- You may look at files with read/ls/find/grep if the request mentions code you need to understand. Keep it brief.
+- When done, call submit_result with the brief. Do not reply with plain text.`;
+
+export const triageSpec: AgentSpec<typeof TaskBrief> = {
+  role: "triage",
+  systemPrompt: TRIAGE_SYSTEM_PROMPT,
+  tools: ["read", "ls", "find", "grep"],
+  outputSchema: TaskBrief,
+  submitDescription: "Submit the task brief for the request.",
+  maxToolCalls: 10,
+  validate: (b) => {
+    const problems: string[] = [];
+    const ids = b.requirements.map((r) => r.id);
+    if (new Set(ids).size !== ids.length) problems.push("requirement ids must be unique");
+    for (const q of b.questions) {
+      if (q.recommendedOptionId && !q.options.some((o) => o.id === q.recommendedOptionId)) problems.push(`question ${q.id}: recommendedOptionId must match an option id`);
+    }
+    return problems;
+  },
+};
+
+export function renderTriagePrompt(task: string, profile: RepoProfile): string {
+  return `## Change request
+${task.trim()}
+
+## Repository
+${renderRepoSummary(profile, 80)}
+${profile.readmeExcerpt ? `\n## README (excerpt)\n${profile.readmeExcerpt}\n` : ""}
+Produce the task brief now.`;
+}

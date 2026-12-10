@@ -1,0 +1,2 @@
+{ "repo": "node-cli", "kind": "feature", "oracle": "node --test",
+  "task": "Add a `--version` flag to the greeter. When `--version` is present, run() must return { code: 0, output: <the version field of package.json> } (currently '2.3.1') and ignore all other flags. Read the version from package.json; do not hard-code it." }

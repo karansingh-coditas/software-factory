@@ -1,0 +1,2 @@
+{ "repo": "py-inventory", "kind": "bugfix", "oracle": "python -m pytest -q -p no:cacheprovider",
+  "task": "Inventory.remove lets stock go negative. It must raise ValueError when asked to remove more units than are in stock (leaving the stock unchanged), and raise ValueError for an SKU that was never added." }

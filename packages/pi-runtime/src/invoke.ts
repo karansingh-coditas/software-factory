@@ -8,6 +8,7 @@ import {
   SessionManager,
   SettingsManager,
   type AgentSessionEvent,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { classifyProviderError, type ProviderErrorKind } from "./errors.ts";
@@ -32,6 +33,9 @@ export interface AgentSpec<S extends TSchema> {
   maxToolCalls?: number;
 }
 
+/** A factory-provided tool (e.g. run_check), granted per invocation in addition to the spec's built-ins. */
+export type CustomTool = ToolDefinition<any, any, any>;
+
 export interface InvokeInput {
   /** The task message (context pack already rendered in). */
   prompt: string;
@@ -41,6 +45,8 @@ export interface InvokeInput {
   sessionDir?: string;
   /** Workspace-relative protected paths this invocation may nevertheless write. */
   writeExceptions?: readonly string[];
+  /** Extra factory tools for this invocation; they are added to the guard's allowlist. */
+  customTools?: readonly CustomTool[];
   signal?: AbortSignal;
 }
 
@@ -86,7 +92,8 @@ export async function invokeAgent<S extends TSchema>(
     ...(spec.validate ? { validate: spec.validate } : {}),
   });
 
-  const allowedTools = [...spec.tools, SUBMIT_TOOL_NAME];
+  const extraTools = input.customTools ?? [];
+  const allowedTools = [...spec.tools, ...extraTools.map((t) => t.name), SUBMIT_TOOL_NAME];
   const guard = createGuardExtension({
     policy: {
       workspaceDir: input.workspaceDir,
@@ -134,7 +141,7 @@ export async function invokeAgent<S extends TSchema>(
     model: rt.modelFor(spec.role),
     thinkingLevel: rt.config.llm.reasoning ? "medium" : "off",
     tools: allowedTools,
-    customTools: [submitTool],
+    customTools: [...extraTools, submitTool],
     resourceLoader,
     sessionManager,
     settingsManager,

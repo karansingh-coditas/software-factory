@@ -1,0 +1,2 @@
+{ "repo": "py-inventory", "kind": "feature", "oracle": "python -m pytest -q -p no:cacheprovider",
+  "task": "Add a method `total_value()` to Inventory that returns the total value of all stock: the sum of quantity times unit price over every SKU, as a float. An empty inventory returns 0.0." }

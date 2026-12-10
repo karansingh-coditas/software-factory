@@ -1,0 +1,2 @@
+{ "repo": "node-strings", "kind": "feature", "oracle": "node --test",
+  "task": "Add an exported function `truncate(text, maxLength)` to src/strings.js. If text is longer than maxLength, return the first maxLength - 1 characters followed by a single ellipsis character '…', so the result is exactly maxLength characters long. Otherwise return text unchanged." }

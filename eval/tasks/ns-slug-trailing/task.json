@@ -1,0 +1,2 @@
+{ "repo": "node-strings", "kind": "bugfix", "oracle": "node --test",
+  "task": "slugify leaves a trailing hyphen when the title ends with punctuation: slugify('Hello World!') returns 'hello-world-'. Fix slugify so the result never starts or ends with a hyphen." }

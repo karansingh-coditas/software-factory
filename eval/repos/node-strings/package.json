@@ -1,0 +1,10 @@
+{
+  "name": "node-strings",
+  "version": "1.0.0",
+  "description": "Small string helpers",
+  "type": "module",
+  "main": "src/strings.js",
+  "scripts": {
+    "test": "node --test"
+  }
+}

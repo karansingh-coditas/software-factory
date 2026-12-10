@@ -1,0 +1,2 @@
+{ "repo": "node-cli", "kind": "feature", "oracle": "node --test",
+  "task": "Add a `--shout` flag that makes the whole greeting upper-case. For example run(['--name', 'Ada', '--shout']) must return { code: 0, output: 'HELLO, ADA!' }. Without --shout the output is unchanged." }

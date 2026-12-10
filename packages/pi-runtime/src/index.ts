@@ -5,3 +5,4 @@ export * from "./submit.ts";
 export * from "./runtime.ts";
 export * from "./invoke.ts";
 export * from "./errors.ts";
+export * from "./retry.ts";

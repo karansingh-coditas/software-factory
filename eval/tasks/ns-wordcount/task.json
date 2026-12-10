@@ -1,0 +1,2 @@
+{ "repo": "node-strings", "kind": "bugfix", "oracle": "node --test",
+  "task": "wordCount gives wrong results for empty text and for text with repeated whitespace. wordCount('') must return 0, wordCount('   ') must return 0, and wordCount('  one\ttwo\n three  ') must return 3. Any run of whitespace separates words." }

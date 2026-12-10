@@ -1,0 +1,2 @@
+{ "repo": "node-cli", "kind": "feature", "oracle": "node --test",
+  "task": "Make run() reject unknown options. If any argument starts with '--' and is not a supported option (currently only --name), run() must return { code: 2, output: 'Unknown option: <option>' } for the first such argument, e.g. run(['--loud']) returns { code: 2, output: 'Unknown option: --loud' }. The value after --name is never treated as an option." }

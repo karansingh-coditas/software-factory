@@ -26,13 +26,15 @@ export function createGuardExtension(opts: GuardOptions) {
     let calls = 0;
 
     pi.on("tool_call", async (event) => {
-      calls++;
       const input = (event.input ?? {}) as Record<string, unknown>;
-      if (calls > opts.maxToolCalls) {
-        const reason = `Tool call budget (${opts.maxToolCalls}) exhausted. Call submit_result now with what you have.`;
-        opts.onEvent?.({ kind: "blocked", toolName: event.toolName, reason, input });
-        // Still allow the result submission itself so the agent can finish.
-        if (event.toolName !== "submit_result") return { block: true, reason };
+      // Submitting the result is how an agent finishes: never counted, never blocked by the budget.
+      if (event.toolName !== "submit_result") {
+        calls++;
+        if (calls > opts.maxToolCalls) {
+          const reason = `Tool call budget (${opts.maxToolCalls}) exhausted. Call submit_result now with what you have.`;
+          opts.onEvent?.({ kind: "blocked", toolName: event.toolName, reason, input });
+          return { block: true, reason };
+        }
       }
       const decision = checkToolCall(opts.policy, event.toolName, input);
       if (!decision.allow) {

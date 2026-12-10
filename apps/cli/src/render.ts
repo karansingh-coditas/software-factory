@@ -42,7 +42,7 @@ export function renderEvent(e: RunEvent, indent = ""): string | undefined {
     case "warn":
       return `${indent}  ⚠ ${e.message}`;
     case "check":
-      return `${indent}  ${e.result.ok ? "✓" : "✗"} [${e.label}] ${e.result.kind}: ${e.result.command} (${(e.result.durationMs / 1000).toFixed(1)}s)`;
+      return `${indent}  ${e.result.ok ? "✓" : "✗"} [${e.label}] ${e.result.id ?? e.result.kind}: ${e.result.command} (${(e.result.durationMs / 1000).toFixed(1)}s)`;
     case "finding": {
       const f = e.finding;
       const where = f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : f.requirementId ? `${f.requirementId} ` : "";

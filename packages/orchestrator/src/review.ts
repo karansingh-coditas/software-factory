@@ -45,7 +45,7 @@ export async function reviewAndCorrect(
   const maxRounds = ctx.opts.maxReviewRounds ?? 2;
   const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
   const conventions = renderConventions(ctx.rk.conventions);
-  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets });
+  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets, baseline });
 
   let passes = reviewPasses(args.tier);
   let head = args.head;
@@ -58,6 +58,7 @@ export async function reviewAndCorrect(
 
   for (; ; round++) {
     ctx.emit({ type: "stage", stage: "review", status: "start", detail: `round ${round + 1}: ${passes.join(", ")}` });
+    await ctx.cleanTooling();
     const diff = await currentDiff(ctx, ctx.baseSha);
     const files = (await changedBetween(ws, ctx.baseSha, head)).map((f) => f.path);
     const prompt = renderReviewPrompt({ brief: args.brief, plan: args.plan, conventions, diff, files, maxDiffChars: Math.floor(budget * 0.6) });
@@ -88,18 +89,17 @@ export async function reviewAndCorrect(
     // ── Correction ──
     ctx.emit({ type: "stage", stage: "correct", status: "start", detail: `round ${round + 1}: ${latest.length} finding(s)` });
     const before = head;
-    const fix = await ctx.agent(implementerSpec, renderFindingsFixPrompt({ brief: args.brief, findings: latest, round: round + 1, checkKinds: checks.map((c) => c.kind) }), [runCheckTool]);
+    const fix = await ctx.agent(implementerSpec, renderFindingsFixPrompt({ brief: args.brief, findings: latest, round: round + 1, checkKinds: checks.map((c) => c.id) }), [runCheckTool]);
     if (!fix.ok) ctx.emit({ type: "warn", message: `fixer produced no result (${fix.reason})` });
-    lastRun = await ctx.check(`review-fix-r${round + 1}`);
-    verdict = compareToBaseline(baseline, lastRun);
+    ({ run: lastRun, verdict } = await ctx.validate(`review-fix-r${round + 1}`, { scope: "changed" }));
     if (!verdict.ok) {
       // Never keep a correction that breaks checks.
       await restoreWorkspace(ws, before);
-      ctx.emit({ type: "stage", stage: "correct", status: "failed", detail: `correction broke ${verdict.newFailures.map((f) => f.kind).join(", ")}; rolled back` });
-      lastRun = await ctx.check(`review-rollback-r${round + 1}`);
-      verdict = compareToBaseline(baseline, lastRun);
+      ctx.emit({ type: "stage", stage: "correct", status: "failed", detail: `correction broke ${verdict.newFailures.map((f) => f.id).join(", ")}; rolled back` });
+      ({ run: lastRun, verdict } = await ctx.validate(`review-rollback-r${round + 1}`, { scope: "changed" }));
       break;
     }
+    await ctx.cleanTooling();
     const snap = await snapshotWorkspace(ws, ctx.runId, `R${round + 1}`, head, ctx.identity);
     head = snap.commit;
     ctx.emit({ type: "stage", stage: "correct", status: "done", detail: fix.ok ? fix.value.summary.slice(0, 160) : "applied" });

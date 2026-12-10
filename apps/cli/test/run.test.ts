@@ -336,6 +336,62 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     expect(reviews).toBe(1);
   });
 
+  it("validates units only for the projects they touch, then runs a final full validation (monorepo)", async () => {
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit({ ...BRIEF, summary: "Add a short price label" });
+      if (c.toolResults.length === 0) {
+        return { toolCalls: [{ name: "write", args: { path: "web/src/short.js", content: "export function shortLabel(amount) {\n  return `${amount}€`;\n}\n" } }] };
+      }
+      if (c.toolResults.length === 1) return { toolCalls: [{ name: "run_check", args: { kind: "test" } }] }; // bare kind is ambiguous here
+      if (c.toolResults.length === 2) return { toolCalls: [{ name: "run_check", args: { kind: "web:test" } }] };
+      return unit(["web/src/short.js"]);
+    }, "mono-node");
+    const r = await runTask({ autoCommit: true, source: s.source, task: "Add a short price label", rt: s.rt, onEvent: s.onEvent });
+
+    expect(r.status, r.error).toBe("committed");
+    const info = s.events.filter((e) => e.type === "info").map((e) => (e as { message: string }).message);
+    expect(info.find((m) => m.startsWith("projects:"))).toMatch(/api\/ node.*web\/ node.*checks: api:test, web:test/);
+    expect(info).toContain("checking only the projects this change touches; skipped api:test (validated in the final full run)");
+    const checks = s.events.filter((e) => e.type === "check").map((e) => `${(e as { label: string }).label}:${(e as { result: { id: string } }).result.id}`);
+    expect(checks).toEqual(expect.arrayContaining(["baseline:api:test", "baseline:web:test", "U1-attempt0:web:test", "final:api:test", "final:web:test"]));
+    expect(checks).not.toContain("U1-attempt0:api:test");
+    expect(s.events.some((e) => e.type === "stage" && e.stage === "validate" && e.status === "done" && e.detail === "final: no new failures in any project")).toBe(true);
+    // The agent's ambiguous `run_check test` was refused with the available ids, not silently guessed.
+    const toolResults = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "implementer").flatMap((c) => c.toolResults);
+    expect(toolResults.some((t) => /No "test" check exists\. Available: api:test \(in api\/\), web:test \(in web\/\)/.test(t))).toBe(true);
+    expect(toolResults.some((t) => /`npm test` \(in web\/\) PASSED/.test(t))).toBe(true);
+  });
+
+  it("keeps files that installs/checks rewrite out of the change, and re-runs a flaky failure instead of blaming the change", async () => {
+    // The change adds a test that fails on its first run only (a marker outside the repo flips it).
+    const marker = join(mkdtempSync(join(tmpdir(), "sf-flaky-")), "seen");
+    const flakyTest = [
+      'import { test } from "node:test";',
+      'import { existsSync, writeFileSync } from "node:fs";',
+      `const marker = ${JSON.stringify(marker)};`,
+      'test("flaky on first run", () => {',
+      "  if (!existsSync(marker)) { writeFileSync(marker, \"x\"); throw new Error(\"first run fails\"); }",
+      "});",
+      "",
+    ].join("\n");
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit({ ...BRIEF, summary: "Add a multiply helper" });
+      if (c.toolResults.length === 0) return { toolCalls: [{ name: "write", args: { path: "src/mul.js", content: "export function mul(a, b) {\n  return a * b;\n}\n" } }] };
+      if (c.toolResults.length === 1) return { toolCalls: [{ name: "write", args: { path: "test/flaky.test.js", content: flakyTest } }] };
+      return unit(["src/mul.js", "test/flaky.test.js"]);
+    }, "churn-node");
+    const r = await runTask({ autoCommit: true, source: s.source, task: "Add a multiply helper", rt: s.rt, onEvent: s.onEvent });
+
+    expect(r.status, r.error).toBe("committed");
+    const messages = s.events.filter((e) => e.type === "info" || e.type === "warn").map((e) => (e as { message: string }).message);
+    expect(messages.some((m) => /installs\/checks modify 1 file\(s\) on their own \(generated\/stamp\.txt\)/.test(m))).toBe(true);
+    expect(messages.some((m) => /^test failed once and passed on an identical re-run: probably a flaky test/.test(m))).toBe(true);
+    // The tooling-rewritten file is in neither the commit nor the diff; the real change is.
+    expect(r.filesChanged?.map((f) => f.path).sort()).toEqual(["src/mul.js", "test/flaky.test.js"]);
+    const committed = (await git(r.workspaceDir, ["show", "--name-only", "--format=", r.commitSha!])).stdout.trim().split("\n").sort();
+    expect(committed).toEqual(["src/mul.js", "test/flaky.test.js"]);
+  });
+
   it("refuses to commit a diff that contains a credential", async () => {
     const s = await setup((c) => {
       if (c.role === "triage") return submit(BRIEF);

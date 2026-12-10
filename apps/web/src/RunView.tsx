@@ -275,6 +275,7 @@ function CommitsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<
         Checks pass and review is complete. Nothing is committed until you approve; nothing is pushed until you confirm the push.
         {detail.escalation?.acceptedBy ? ` Escalation accepted by ${detail.escalation.acceptedBy}.` : ""}
       </p>
+      <BaselineWarning detail={detail} />
       {plan.commits.map((c, i) => (
         <div className="commit" key={c.id}>
           <div className="row">
@@ -303,6 +304,17 @@ function CommitsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<
   );
 }
 
+/** Checks that failed before the change could not validate it: make that impossible to miss. */
+function BaselineWarning({ detail }: { detail: RunDetail }) {
+  if (!detail.baselineFailures?.length) return null;
+  return (
+    <div className="error" style={{ marginBottom: 12 }}>
+      <b>Not fully validated:</b> {detail.baselineFailures.join(", ")} already failed before any change, so a regression there would go unnoticed.
+      Check the run's <span className="mono">logs/baseline-*.log</span> (often missing dependencies or services such as a database), and review the change carefully.
+    </div>
+  );
+}
+
 function CommitList({ detail }: { detail: RunDetail }) {
   if (!detail.commits?.length) return null;
   return (
@@ -325,6 +337,7 @@ function PushCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unk
   return (
     <div className="card decision ok">
       <h2>✅ Committed. Push when ready</h2>
+      <BaselineWarning detail={detail} />
       <CommitList detail={detail} />
       <p>
         This pushes <b className="mono">{detail.branch}</b> to <span className="mono">{detail.remoteUrl}</span>. Only that branch is pushed, never with

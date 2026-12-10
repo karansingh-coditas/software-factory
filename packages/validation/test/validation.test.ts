@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkDiffHygiene, compareToBaseline, runCommand, scrubbedEnv, type CommandResult } from "../src/index.ts";
+import { checkDiffHygiene, compareToBaseline, runChecks, runCommand, scrubbedEnv, type CommandResult } from "../src/index.ts";
 
-const res = (kind: CommandResult["kind"], exitCode: number): CommandResult => ({ kind, command: kind, exitCode, timedOut: false, durationMs: 1, outputTail: "" });
+const res = (kind: CommandResult["kind"], exitCode: number): CommandResult => ({ id: kind, kind, command: kind, exitCode, timedOut: false, durationMs: 1, outputTail: "" });
 
 describe("scrubbedEnv", () => {
   it("keeps PATH-like basics and drops secrets", () => {
@@ -41,6 +41,27 @@ describe("runCommand", () => {
     const cwd = mkdtempSync(join(tmpdir(), "sf-val-"));
     const r = await runCommand({ kind: "test", command: 'node -e "setTimeout(() => {}, 60000)"', source: "t" }, { cwd, timeoutMs: 1000 });
     expect(r.timedOut).toBe(true);
+  });
+});
+
+describe("runChecks across projects", () => {
+  it("runs every project's checks in its own folder, and compares by check id", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "sf-mono-"));
+    for (const dir of ["api", "web"]) mkdirSync(join(ws, dir));
+    writeFileSync(join(ws, "api", "marker"), "api");
+    writeFileSync(join(ws, "web", "marker"), "web");
+    const cat = 'node -e "process.stdout.write(require(\'fs\').readFileSync(\'marker\',\'utf8\'))"';
+    const commands = [
+      { id: "web:test", kind: "test" as const, command: cat, source: "t", cwd: "web" },
+      { id: "api:test", kind: "test" as const, command: cat, source: "t", cwd: "api", env: { SF_ONLY_HERE: "1" } },
+      { id: "api:build", kind: "build" as const, command: "node -e \"process.exit(process.env.SF_ONLY_HERE ? 1 : 0)\"", source: "t", cwd: "api" },
+    ];
+    const run = await runChecks(commands, { cwd: ws, timeoutMs: 30_000, label: "x" });
+    expect(run.results.map((r) => `${r.id}=${r.outputTail || r.exitCode}`)).toEqual(["api:build=0", "api:test=api", "web:test=web"]);
+    // Same kind, different projects: each compares with its own baseline.
+    const base = { results: run.results.map((r) => (r.id === "web:test" ? { ...r, exitCode: 1 } : r)) };
+    const now = { results: run.results.map((r) => (r.id === "api:test" ? { ...r, exitCode: 1 } : r)) };
+    expect(compareToBaseline(base, now).comparisons.map((c) => `${c.id}:${c.verdict}`)).toEqual(["api:build:ok", "api:test:new_failure", "web:test:fixed"]);
   });
 });
 

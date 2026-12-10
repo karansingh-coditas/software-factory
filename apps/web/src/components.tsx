@@ -89,8 +89,8 @@ function describe(e: StreamEvent): { cls: string; text: string } | undefined {
     case "warn":
       return { cls: "warn", text: `  ⚠ ${String(e.message)}` };
     case "check": {
-      const r = e.result as { kind: string; command: string; ok: boolean; durationMs: number };
-      return { cls: r.ok ? "ok" : "fail", text: `  ${r.ok ? "✓" : "✗"} [${String(e.label)}] ${r.kind}: ${r.command} (${(r.durationMs / 1000).toFixed(1)}s)` };
+      const r = e.result as { id?: string; kind: string; command: string; ok: boolean; durationMs: number };
+      return { cls: r.ok ? "ok" : "fail", text: `  ${r.ok ? "✓" : "✗"} [${String(e.label)}] ${r.id ?? r.kind}: ${r.command} (${(r.durationMs / 1000).toFixed(1)}s)` };
     }
     case "rate_limited":
       return { cls: "warn", text: `  ⏳ ${String(e.role)} rate limited — waiting ${Math.round(Number(e.waitMs) / 1000)}s` };

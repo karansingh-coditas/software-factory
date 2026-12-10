@@ -27,7 +27,12 @@ export function scrubbedEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
   return { ...env, CI: "true", NO_COLOR: "1", FORCE_COLOR: "0", npm_config_fund: "false", npm_config_audit: "false", PYTHONDONTWRITEBYTECODE: "1" };
 }
 
+/** A command to run: discovered checks carry an id and a working directory; ad-hoc ones need not. */
+export type RunnableCommand = Pick<DiscoveredCommand, "kind" | "command" | "source"> & Partial<Pick<DiscoveredCommand, "id" | "cwd" | "env">>;
+
 export interface CommandResult {
+  /** The check id ("test", "backend:test"); equals kind for ad-hoc commands. */
+  id: string;
   kind: CommandKind;
   command: string;
   exitCode: number | null;
@@ -59,13 +64,13 @@ export interface RunOptions {
   tailChars?: number;
 }
 
-export function runCommand(cmd: DiscoveredCommand, opts: RunOptions): Promise<CommandResult> {
+export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<CommandResult> {
   const started = Date.now();
   const tailMax = opts.tailChars ?? 6000;
   return new Promise((resolve) => {
     const child = spawn(cmd.command, {
-      cwd: opts.cwd,
-      env: scrubbedEnv(),
+      cwd: cmd.cwd ? join(opts.cwd, cmd.cwd) : opts.cwd,
+      env: { ...scrubbedEnv(), ...cmd.env },
       shell: true,
       windowsHide: true,
       detached: process.platform !== "win32",
@@ -90,6 +95,7 @@ export function runCommand(cmd: DiscoveredCommand, opts: RunOptions): Promise<Co
       clearTimeout(timer);
       log?.end();
       resolve({
+        id: cmd.id ?? cmd.kind,
         kind: cmd.kind,
         command: cmd.command,
         exitCode,
@@ -115,15 +121,17 @@ export interface CheckRun {
 export async function runChecks(commands: DiscoveredCommand[], opts: Omit<RunOptions, "logPath"> & { logDir?: string; label: string }): Promise<CheckRun> {
   const order: CommandKind[] = ["build", "typecheck", "lint", "test"];
   const results: CommandResult[] = [];
-  for (const kind of order) {
-    const cmd = commands.find((c) => c.kind === kind);
-    if (!cmd) continue;
-    results.push(await runCommand(cmd, { ...opts, ...(opts.logDir ? { logPath: join(opts.logDir, `${opts.label}-${kind}.log`) } : {}) }));
+  // Every project's checks, grouped by kind so builds run before tests.
+  const sorted = commands.filter((c) => c.kind !== "install").sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.id.localeCompare(b.id));
+  for (const cmd of sorted) {
+    const logName = `${opts.label}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`;
+    results.push(await runCommand(cmd, { ...opts, ...(opts.logDir ? { logPath: join(opts.logDir, logName) } : {}) }));
   }
   return { results };
 }
 
 export interface CheckComparison {
+  id: string;
   kind: CommandKind;
   command: string;
   baseline: "pass" | "fail" | "absent";
@@ -140,11 +148,11 @@ export interface ValidationVerdict {
 /** Command-level baseline comparison: only checks that passed before and fail now count against the change. */
 export function compareToBaseline(baseline: CheckRun, now: CheckRun): ValidationVerdict {
   const comparisons = now.results.map((r): CheckComparison => {
-    const b = baseline.results.find((x) => x.kind === r.kind);
+    const b = baseline.results.find((x) => x.id === r.id);
     const base = b ? (passed(b) ? "pass" : "fail") : "absent";
     const cur = passed(r) ? "pass" : "fail";
     const verdict = cur === "pass" ? (base === "fail" ? "fixed" : "ok") : base === "fail" ? "still_failing" : "new_failure";
-    return { kind: r.kind, command: r.command, baseline: base, now: cur, verdict };
+    return { id: r.id, kind: r.kind, command: r.command, baseline: base, now: cur, verdict };
   });
   const newFailures = comparisons.filter((c) => c.verdict === "new_failure");
   return { comparisons, newFailures, ok: newFailures.length === 0 };

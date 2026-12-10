@@ -118,6 +118,19 @@ describe("invokeAgent (end-to-end against a scripted model)", () => {
     expect(out.usage.reasks).toBe(0);
   });
 
+  it("blocks tools past the budget but always lets the agent submit, without a false 'blocked' report", async () => {
+    const { root, ws } = makeHostileWorkspace();
+    mock = await startMockLlm((_req, i) =>
+      i < 3 ? { toolCalls: [{ name: "read", args: { path: "hello.txt" } }] } : { toolCalls: [{ name: "submit_result", args: { greeting: "hello world", fileCount: 1 } }] },
+    );
+    const rt = await runtimeFor(mock, join(root, "home"));
+    const events: AgentEvent[] = [];
+    const out = await invokeAgent(rt, { ...spec, maxToolCalls: 2 }, { prompt: "Do the task.", workspaceDir: ws }, { onEvent: (e) => events.push(e) });
+    expect(out.ok).toBe(true);
+    const blocked = events.filter((e) => e.type === "guard").map((e) => (e as Extract<AgentEvent, { type: "guard" }>).event.toolName);
+    expect(blocked).toEqual(["read"]); // the third read; never submit_result
+  });
+
   it("ends the session when a model keeps resubmitting a rejected answer", async () => {
     const { root, ws } = makeHostileWorkspace();
     mock = await startMockLlm(() => ({ toolCalls: [{ name: "submit_result", args: { greeting: "" } }] })); // always invalid

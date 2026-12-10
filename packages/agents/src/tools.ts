@@ -1,18 +1,21 @@
 /**
- * run_check: lets an agent run one of the repository's discovered checks by name. It cannot run arbitrary
- * commands — the command text comes from repo-intel, not from the model.
+ * run_check: lets an agent run one of the repository's discovered checks by id ("test", or
+ * "backend:test" in a monorepo). It cannot run arbitrary commands — the command text comes from
+ * repo-intel, not from the model. Results say whether a failure already existed before the change,
+ * so agents do not waste attempts "fixing" failures they did not cause.
  */
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { DiscoveredCommand } from "@factory/repo-intel";
-import { passed, runCommand } from "@factory/validation";
+import { passed, runCommand, type CheckRun } from "@factory/validation";
 
 export const RUN_CHECK_TOOL_NAME = "run_check";
 
 interface CheckDetails {
-  kind: string;
+  id: string;
   exitCode: number | null;
   timedOut: boolean;
+  failedBeforeChange: boolean;
 }
 
 export function createRunCheckTool(opts: {
@@ -20,29 +23,45 @@ export function createRunCheckTool(opts: {
   commands: DiscoveredCommand[];
   timeoutMs: number;
   knownSecrets: readonly string[];
-  onRun?: (kind: string, ok: boolean) => void;
+  /** Pre-change results, to label failures that already existed. */
+  baseline?: CheckRun;
+  onRun?: (id: string, ok: boolean) => void;
 }) {
-  const kinds = opts.commands.filter((c) => c.kind !== "install").map((c) => c.kind);
-  const available = kinds.length ? kinds : ["test"];
+  const checks = opts.commands.filter((c) => c.kind !== "install");
+  const ids = checks.map((c) => c.id);
+  const available = ids.length ? ids : ["test"];
+  const describe = checks.map((c) => `${c.id}${c.cwd ? ` (in ${c.cwd}/)` : ""}`).join(", ") || "none";
   return defineTool({
     name: RUN_CHECK_TOOL_NAME,
     label: "Run check",
-    description: `Run one of the repository's checks and see its result. Available: ${kinds.length ? kinds.join(", ") : "none"}.`,
+    description: `Run one of the repository's checks and see its result. Available: ${describe}.`,
     promptSnippet: "Run a repository check (build/typecheck/lint/test) and see the output",
-    parameters: Type.Object({ kind: Type.String({ enum: available, description: `One of: ${available.join(", ")}` }) }),
+    // A plain string (not an enum) on purpose: models often drop the project prefix ("test" for
+    // "web:test"); the tool resolves unambiguous kinds itself and explains the valid ids otherwise.
+    parameters: Type.Object({ kind: Type.String({ description: `Check id, one of: ${available.join(", ")}` }) }),
     executionMode: "sequential",
     async execute(_id, params): Promise<{ content: { type: "text"; text: string }[]; details: CheckDetails; isError?: boolean }> {
-      const cmd = opts.commands.find((c) => c.kind === params.kind);
+      // Accept a bare kind ("test") when it is unambiguous, since models often drop the project prefix.
+      const cmd = checks.find((c) => c.id === params.kind) ?? (checks.filter((c) => c.kind === params.kind).length === 1 ? checks.find((c) => c.kind === params.kind) : undefined);
       if (!cmd) {
-        return { content: [{ type: "text", text: `No "${params.kind}" check exists in this repository.` }], details: { kind: params.kind, exitCode: null, timedOut: false }, isError: true };
+        return {
+          content: [{ type: "text", text: `No "${params.kind}" check exists. Available: ${describe}.` }],
+          details: { id: params.kind, exitCode: null, timedOut: false, failedBeforeChange: false },
+          isError: true,
+        };
       }
       const r = await runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000 });
       const ok = passed(r);
-      opts.onRun?.(params.kind, ok);
+      opts.onRun?.(cmd.id, ok);
+      const before = opts.baseline?.results.find((b) => b.id === cmd.id);
+      const failedBeforeChange = !!before && !passed(before);
       const status = r.timedOut ? `TIMED OUT after ${Math.round(r.durationMs / 1000)}s` : ok ? "PASSED" : `FAILED (exit ${r.exitCode})`;
+      const note = !ok && failedBeforeChange
+        ? "\n\nNOTE: this check ALREADY FAILED before your change (baseline). Fix only failures your change caused; do not try to repair unrelated, pre-existing failures."
+        : "";
       return {
-        content: [{ type: "text", text: `\`${cmd.command}\` ${status}\n\n${r.outputTail || "(no output)"}` }],
-        details: { kind: params.kind, exitCode: r.exitCode, timedOut: r.timedOut },
+        content: [{ type: "text", text: `\`${cmd.command}\`${cmd.cwd ? ` (in ${cmd.cwd}/)` : ""} ${status}${note}\n\n${r.outputTail || "(no output)"}` }],
+        details: { id: cmd.id, exitCode: r.exitCode, timedOut: r.timedOut, failedBeforeChange },
       };
     },
   });

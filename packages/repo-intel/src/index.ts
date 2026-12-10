@@ -4,16 +4,30 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 export type CommandKind = "install" | "build" | "typecheck" | "lint" | "test";
 export const CHECK_KINDS: readonly Exclude<CommandKind, "install">[] = ["build", "typecheck", "lint", "test"];
 
 export interface DiscoveredCommand {
+  /** Unique id: the kind for the root project ("test"), "<dir>:<kind>" for sub-projects ("backend:test"). */
+  id: string;
   kind: CommandKind;
   command: string;
-  /** Where it came from, e.g. "package.json#scripts.test". */
+  /** Where it came from, e.g. "backend/pyproject.toml". */
   source: string;
+  /** Working directory relative to the repository root ("" = root). */
+  cwd: string;
+  /** Extra environment variables for this command (e.g. where uv keeps the virtualenv). */
+  env?: Record<string, string>;
+}
+
+export interface ProjectInfo {
+  /** Directory relative to the repository root ("" = root). */
+  dir: string;
+  stack: string;
+  /** npm/pnpm/yarn/bun, or uv/pip for Python. */
+  tool?: string;
 }
 
 export interface RepoProfile {
@@ -21,6 +35,8 @@ export interface RepoProfile {
   files: string[];
   languages: Record<string, number>;
   stacks: string[];
+  /** Every project found (root and sub-projects such as backend/ and frontend/). */
+  projects: ProjectInfo[];
   packageManager?: string;
   commands: DiscoveredCommand[];
   topLevel: string[];
@@ -37,7 +53,7 @@ const LANG_BY_EXT: Record<string, string> = {
 };
 
 /** Paths that are vendored, generated or otherwise not worth an agent's attention. */
-const NOISE = [/(^|\/)node_modules\//, /(^|\/)(dist|build|out|target|vendor|\.next|coverage|__pycache__|\.venv|venv)\//, /\.min\.(js|css)$/, /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|go\.sum)$/];
+const NOISE = [/(^|\/)node_modules\//, /(^|\/)(dist|build|out|target|vendor|\.next|coverage|__pycache__|\.venv|venv)\//, /\.min\.(js|css)$/, /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|go\.sum|uv\.lock)$/];
 export const isNoise = (p: string) => NOISE.some((r) => r.test(p));
 
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
@@ -56,30 +72,77 @@ const readJson = (p: string): Record<string, unknown> | undefined => {
   }
 };
 const readText = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
+const q = (p: string) => `"${p}"`;
+
+let uvAvailable: boolean | undefined;
+/** Is `uv` on PATH? Checked once per process. */
+export function hasUv(): boolean {
+  if (uvAvailable === undefined) {
+    try {
+      execFileSync("uv", ["--version"], { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+      uvAvailable = true;
+    } catch {
+      uvAvailable = false;
+    }
+  }
+  return uvAvailable;
+}
+
+const MANIFESTS = ["package.json", "pyproject.toml", "setup.py", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts"];
+
+/**
+ * Directories that hold a project manifest: the root, plus sub-directories up to two levels deep
+ * (monorepos such as backend/ + frontend/, or apps/web). Sub-packages of a root npm/pnpm/yarn
+ * workspace are left to the root's own scripts.
+ */
+export function findProjectDirs(ws: string, files: string[]): string[] {
+  const dirs = new Set<string>();
+  for (const f of files) {
+    const parts = f.split("/");
+    const name = parts.at(-1)!;
+    if (!MANIFESTS.includes(name) || parts.length > 3) continue;
+    dirs.add(parts.slice(0, -1).join("/"));
+  }
+  const rootPkg = readJson(join(ws, "package.json"));
+  const rootWorkspaces = !!rootPkg?.workspaces || existsSync(join(ws, "pnpm-workspace.yaml"));
+  return [...dirs]
+    .filter((d) => d === "" || !(rootWorkspaces && existsSync(join(ws, d, "package.json")) && !MANIFESTS.slice(1).some((m) => existsSync(join(ws, d, m)))))
+    .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
+}
+
+interface Ctx {
+  ws: string;
+  /** Project directory relative to the root. */
+  dir: string;
+  files: string[];
+  toolDir: string;
+  add: (c: Omit<DiscoveredCommand, "id" | "cwd">) => void;
+}
 
 const NPM_PLACEHOLDER_TEST = /no test specified/;
 
-function nodeCommands(ws: string, add: (c: DiscoveredCommand) => void): string | undefined {
-  const pkg = readJson(join(ws, "package.json"));
+function nodeProject(c: Ctx): string | undefined {
+  const abs = join(c.ws, c.dir);
+  const pkg = readJson(join(abs, "package.json"));
   if (!pkg) return undefined;
-  const pm = existsSync(join(ws, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(ws, "yarn.lock")) ? "yarn" : existsSync(join(ws, "bun.lockb")) || existsSync(join(ws, "bun.lock")) ? "bun" : "npm";
+  const pm = existsSync(join(abs, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(abs, "yarn.lock")) ? "yarn" : existsSync(join(abs, "bun.lockb")) || existsSync(join(abs, "bun.lock")) ? "bun" : "npm";
   const scripts = (pkg.scripts ?? {}) as Record<string, string>;
   const deps = { ...(pkg.dependencies as object | undefined), ...(pkg.devDependencies as object | undefined) };
-
+  const where = c.dir ? `${c.dir}/package.json` : "package.json";
   if (Object.keys(deps).length > 0) {
     const install =
-      pm === "npm" ? (existsSync(join(ws, "package-lock.json")) ? "npm ci" : "npm install")
+      pm === "npm" ? (existsSync(join(abs, "package-lock.json")) ? "npm ci" : "npm install")
       : pm === "pnpm" ? "pnpm install --frozen-lockfile"
       : pm === "yarn" ? "yarn install --frozen-lockfile"
       : "bun install --frozen-lockfile";
-    add({ kind: "install", command: install, source: "package.json#dependencies" });
+    c.add({ kind: "install", command: install, source: `${where}#dependencies` });
   }
   const run = (s: string) => (pm === "npm" ? `npm run ${s}` : `${pm} run ${s}`);
   const pick = (kind: CommandKind, names: string[]) => {
     const name = names.find((n) => typeof scripts[n] === "string" && scripts[n]!.trim() !== "");
     if (!name) return;
     if (kind === "test" && NPM_PLACEHOLDER_TEST.test(scripts[name]!)) return;
-    add({ kind, command: kind === "test" && name === "test" ? `${pm} test` : run(name), source: `package.json#scripts.${name}` });
+    c.add({ kind, command: kind === "test" && name === "test" ? `${pm} test` : run(name), source: `${where}#scripts.${name}` });
   };
   pick("build", ["build"]);
   pick("typecheck", ["typecheck", "type-check", "tsc", "check-types"]);
@@ -88,43 +151,95 @@ function nodeCommands(ws: string, add: (c: DiscoveredCommand) => void): string |
   return pm;
 }
 
-function pythonCommands(ws: string, files: string[], add: (c: DiscoveredCommand) => void): boolean {
-  const pyproject = readText(join(ws, "pyproject.toml"));
-  const isPython = pyproject !== "" || existsSync(join(ws, "setup.py")) || existsSync(join(ws, "requirements.txt")) || files.some((f) => f.endsWith(".py"));
-  if (!isPython) return false;
-  const py = process.platform === "win32" ? "python" : "python3";
-  // Dependency installation for Python needs an isolated venv; deferred to the sandbox work (P6).
-  if (files.some((f) => /(^|\/)(test_[^/]+|[^/]+_test)\.py$/.test(f)) || existsSync(join(ws, "pytest.ini")) || /\[tool\.pytest/.test(pyproject)) {
-    add({ kind: "test", command: `${py} -m pytest -q`, source: "python test files" });
+/**
+ * Python projects get a real environment OUTSIDE the repository copy (so it never shows up in a diff):
+ *   - uv projects (uv.lock or [tool.uv]) → `uv sync` + `uv run …`, with the venv under toolDir;
+ *   - otherwise → `python -m venv` under toolDir + `pip install -e .` / requirements files.
+ * Without dependencies installed, tests fail at import time and validation would be blind.
+ */
+function pythonProject(c: Ctx, allowLooseFiles: boolean): string | undefined {
+  const abs = join(c.ws, c.dir);
+  const pyproject = readText(join(abs, "pyproject.toml"));
+  const hasSetup = existsSync(join(abs, "setup.py")) || existsSync(join(abs, "setup.cfg"));
+  const reqFiles = ["requirements.txt", "requirements-dev.txt", "dev-requirements.txt", "requirements_dev.txt"].filter((f) => existsSync(join(abs, f)));
+  const prefix = c.dir ? `${c.dir}/` : "";
+  const ownFiles = c.files.filter((f) => f.startsWith(prefix));
+  const hasManifest = pyproject !== "" || hasSetup || reqFiles.length > 0;
+  if (!hasManifest && !(allowLooseFiles && ownFiles.some((f) => f.endsWith(".py")))) return undefined;
+
+  const hasTests = ownFiles.some((f) => /(^|\/)(test_[^/]+|[^/]+_test)\.py$/.test(f)) || existsSync(join(abs, "pytest.ini")) || /\[tool\.pytest/.test(pyproject);
+  const ruff = /\[tool\.ruff/.test(pyproject) || existsSync(join(abs, "ruff.toml"));
+  const mypy = /\[tool\.mypy/.test(pyproject) || existsSync(join(abs, "mypy.ini"));
+  const where = `${prefix}${pyproject ? "pyproject.toml" : hasSetup ? "setup.py" : reqFiles[0] ?? "*.py"}`;
+  const venv = join(c.toolDir, `venv-${(c.dir || "root").replace(/[^\w.-]+/g, "_")}`);
+
+  const usesUv = (existsSync(join(abs, "uv.lock")) || /\[tool\.uv/.test(pyproject)) && hasUv();
+  if (usesUv) {
+    const frozen = existsSync(join(abs, "uv.lock")) ? " --frozen" : "";
+    const env = { UV_PROJECT_ENVIRONMENT: venv, UV_LINK_MODE: "copy" };
+    c.add({ kind: "install", command: `uv sync${frozen}`, source: `${prefix}uv.lock`, env });
+    if (hasTests) c.add({ kind: "test", command: `uv run${frozen} pytest -q`, source: where, env });
+    if (ruff) c.add({ kind: "lint", command: `uv run${frozen} ruff check .`, source: where, env });
+    if (mypy) c.add({ kind: "typecheck", command: `uv run${frozen} mypy .`, source: where, env });
+    return "uv";
   }
-  if (/\[tool\.ruff/.test(pyproject) || existsSync(join(ws, "ruff.toml"))) add({ kind: "lint", command: "ruff check .", source: "ruff config" });
-  if (/\[tool\.mypy/.test(pyproject) || existsSync(join(ws, "mypy.ini"))) add({ kind: "typecheck", command: `${py} -m mypy .`, source: "mypy config" });
-  return true;
+
+  const sysPy = process.platform === "win32" ? "python" : "python3";
+  if (!hasManifest) {
+    // Loose scripts with no declared dependencies: nothing to install, use the system interpreter.
+    if (hasTests) c.add({ kind: "test", command: `${sysPy} -m pytest -q`, source: where });
+    if (ruff) c.add({ kind: "lint", command: "ruff check .", source: where });
+    return "system";
+  }
+  const vpy = process.platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
+  const installs = [
+    ...(pyproject || hasSetup ? ["-e ."] : []),
+    ...reqFiles.map((f) => `-r ${f}`),
+    ...(hasTests ? ["pytest"] : []),
+    ...(ruff ? ["ruff"] : []),
+    ...(mypy ? ["mypy"] : []),
+  ];
+  if (installs.length) {
+    c.add({
+      kind: "install",
+      command: `${sysPy} -m venv ${q(venv)} && ${q(vpy)} -m pip install -q ${installs.join(" ")}`,
+      source: where,
+      env: { PIP_DISABLE_PIP_VERSION_CHECK: "1" },
+    });
+  }
+  if (hasTests) c.add({ kind: "test", command: `${q(vpy)} -m pytest -q`, source: where });
+  if (ruff) c.add({ kind: "lint", command: `${q(vpy)} -m ruff check .`, source: where });
+  if (mypy) c.add({ kind: "typecheck", command: `${q(vpy)} -m mypy .`, source: where });
+  return "pip";
 }
 
-function otherEcosystems(ws: string, add: (c: DiscoveredCommand) => void, stacks: string[]) {
-  if (existsSync(join(ws, "go.mod"))) {
-    stacks.push("go");
-    add({ kind: "build", command: "go build ./...", source: "go.mod" });
-    add({ kind: "lint", command: "go vet ./...", source: "go.mod" });
-    add({ kind: "test", command: "go test ./...", source: "go.mod" });
+function otherProjects(c: Ctx): string | undefined {
+  const abs = join(c.ws, c.dir);
+  const prefix = c.dir ? `${c.dir}/` : "";
+  if (existsSync(join(abs, "go.mod"))) {
+    c.add({ kind: "build", command: "go build ./...", source: `${prefix}go.mod` });
+    c.add({ kind: "lint", command: "go vet ./...", source: `${prefix}go.mod` });
+    c.add({ kind: "test", command: "go test ./...", source: `${prefix}go.mod` });
+    return "go";
   }
-  if (existsSync(join(ws, "Cargo.toml"))) {
-    stacks.push("rust");
-    add({ kind: "build", command: "cargo build", source: "Cargo.toml" });
-    add({ kind: "test", command: "cargo test", source: "Cargo.toml" });
+  if (existsSync(join(abs, "Cargo.toml"))) {
+    c.add({ kind: "build", command: "cargo build", source: `${prefix}Cargo.toml` });
+    c.add({ kind: "test", command: "cargo test", source: `${prefix}Cargo.toml` });
+    return "rust";
   }
-  if (existsSync(join(ws, "pom.xml"))) {
-    stacks.push("java-maven");
-    add({ kind: "test", command: "mvn -q test", source: "pom.xml" });
-  } else if (existsSync(join(ws, "build.gradle")) || existsSync(join(ws, "build.gradle.kts"))) {
-    stacks.push("java-gradle");
-    const gradle = existsSync(join(ws, "gradlew")) ? (process.platform === "win32" ? "gradlew.bat" : "./gradlew") : "gradle";
-    add({ kind: "test", command: `${gradle} test`, source: "build.gradle" });
+  if (existsSync(join(abs, "pom.xml"))) {
+    c.add({ kind: "test", command: "mvn -q test", source: `${prefix}pom.xml` });
+    return "java-maven";
   }
+  if (existsSync(join(abs, "build.gradle")) || existsSync(join(abs, "build.gradle.kts"))) {
+    const gradle = existsSync(join(abs, "gradlew")) ? (process.platform === "win32" ? "gradlew.bat" : "./gradlew") : "gradle";
+    c.add({ kind: "test", command: `${gradle} test`, source: `${prefix}build.gradle` });
+    return "java-gradle";
+  }
+  return undefined;
 }
 
-function makeTargets(ws: string, add: (c: DiscoveredCommand) => void) {
+function makeTargets(ws: string, add: Ctx["add"]) {
   const mk = readText(join(ws, "Makefile"));
   if (!mk) return;
   for (const kind of ["build", "lint", "test"] as const) {
@@ -132,7 +247,12 @@ function makeTargets(ws: string, add: (c: DiscoveredCommand) => void) {
   }
 }
 
-export function analyzeRepo(ws: string): RepoProfile {
+export interface AnalyzeOptions {
+  /** Where tool environments (Python venvs) live; must be OUTSIDE the workspace. Default: <ws>/../tools. */
+  toolDir?: string;
+}
+
+export function analyzeRepo(ws: string, opts: AnalyzeOptions = {}): RepoProfile {
   const all = listTrackedFiles(ws);
   const files = all.filter((f) => !isNoise(f));
   const languages: Record<string, number> = {};
@@ -140,28 +260,42 @@ export function analyzeRepo(ws: string): RepoProfile {
     const lang = LANG_BY_EXT[extname(f).toLowerCase()];
     if (lang) languages[lang] = (languages[lang] ?? 0) + 1;
   }
+  const toolDir = opts.toolDir ?? join(dirname(ws), "tools");
 
   const commands: DiscoveredCommand[] = [];
-  // First source wins per kind (ecosystem manifests before Makefile fallbacks).
-  const add = (c: DiscoveredCommand) => {
-    if (!commands.some((x) => x.kind === c.kind)) commands.push(c);
-  };
-  const stacks: string[] = [];
-  const packageManager = nodeCommands(ws, add);
-  if (packageManager) stacks.push("node");
-  if (pythonCommands(ws, files, add)) stacks.push("python");
-  otherEcosystems(ws, add, stacks);
-  makeTargets(ws, add);
+  const projects: ProjectInfo[] = [];
+  const dirs = findProjectDirs(ws, all);
+  if (!dirs.includes("")) dirs.unshift("");
+  const subprojects = dirs.filter((d) => d !== "");
+
+  for (const dir of dirs) {
+    // First source wins per kind within a project (ecosystem manifests before Makefile fallbacks).
+    const add: Ctx["add"] = (cmd) => {
+      const id = dir ? `${dir}:${cmd.kind}` : cmd.kind;
+      if (!commands.some((x) => x.id === id)) commands.push({ ...cmd, id, cwd: dir });
+    };
+    const c: Ctx = { ws, dir, files, toolDir, add };
+    const node = nodeProject(c);
+    if (node) projects.push({ dir, stack: "node", tool: node });
+    // Loose .py files only make a Python project at the root when no sub-project claims Python.
+    const py = pythonProject(c, dir === "" && !subprojects.some((d) => existsSync(join(ws, d, "pyproject.toml")) || existsSync(join(ws, d, "setup.py"))));
+    if (py) projects.push({ dir, stack: "python", tool: py });
+    const other = otherProjects(c);
+    if (other) projects.push({ dir, stack: other });
+    if (dir === "") makeTargets(ws, add);
+  }
 
   const readme = files.find((f) => /^readme(\.md|\.rst|\.txt)?$/i.test(f));
   const readmeExcerpt = readme ? readText(join(ws, readme)).split("\n").slice(0, 30).join("\n").slice(0, 2000) : undefined;
+  const rootNode = projects.find((p) => p.dir === "" && p.stack === "node");
 
   return {
     fileCount: files.length,
     files,
     languages,
-    stacks,
-    ...(packageManager ? { packageManager } : {}),
+    stacks: [...new Set(projects.map((p) => p.stack))],
+    projects,
+    ...(rootNode?.tool ? { packageManager: rootNode.tool } : {}),
     commands,
     topLevel: [...new Set(files.map((f) => f.split("/")[0]!))].sort(),
     ...(readmeExcerpt ? { readmeExcerpt } : {}),
@@ -176,11 +310,11 @@ export function commandFor(profile: RepoProfile, kind: CommandKind): DiscoveredC
 /** Compact, prompt-ready description of the repository. */
 export function renderRepoSummary(profile: RepoProfile, maxFiles = 150): string {
   const langs = Object.entries(profile.languages).sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} (${n})`).join(", ") || "unknown";
-  const cmds = profile.commands.filter((c) => c.kind !== "install").map((c) => `- ${c.kind}: \`${c.command}\``).join("\n") || "- (no checks discovered)";
+  const cmds = profile.commands.filter((c) => c.kind !== "install").map((c) => `- ${c.id}: \`${c.command}\`${c.cwd ? ` (run in ${c.cwd}/)` : ""}`).join("\n") || "- (no checks discovered)";
   const shown = profile.files.slice(0, maxFiles);
   const more = profile.files.length > maxFiles ? `\n… and ${profile.files.length - maxFiles} more files` : "";
   return [
-    `Stack: ${profile.stacks.join(", ") || "unknown"}${profile.packageManager ? ` (package manager: ${profile.packageManager})` : ""}`,
+    `Projects: ${profile.projects.map((p) => `${p.dir ? `${p.dir}/` : "(root)"} ${p.stack}${p.tool ? ` (${p.tool})` : ""}`).join("; ") || "unknown"}`,
     `Languages: ${langs}`,
     `Checks:\n${cmds}`,
     `Files (${profile.fileCount}):\n${shown.join("\n")}${more}`,

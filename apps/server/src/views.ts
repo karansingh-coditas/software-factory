@@ -97,7 +97,8 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(summary?.usage ? { usage: summary.usage } : {}),
     ...(summary?.durationMs ? { durationMs: summary.durationMs } : {}),
     ...(summary?.filesChanged ? { filesChanged: summary.filesChanged } : {}),
-    ...(summary?.validation ? { checks: summary.validation.comparisons.map((c) => ({ kind: c.kind, verdict: c.verdict })) } : {}),
+    ...(summary?.validation ? { checks: summary.validation.comparisons.map((c) => ({ kind: c.id ?? c.kind, verdict: c.verdict })) } : {}),
+    ...(summary?.baselineFailures?.length ? { baselineFailures: summary.baselineFailures } : {}),
     actions: {
       answer: status === "needs_input" && questions.length > 0,
       accept: status === "escalated" && !!state?.escalation,

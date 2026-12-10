@@ -25,8 +25,8 @@ import {
   type ExplorationResult,
 } from "@factory/agents";
 import { cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
-import { analyzeRepo, commandFor, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
-import { checkDiffHygiene, passed, runCommand, type CommandResult } from "@factory/validation";
+import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
+import { checkDiffHygiene, compareToBaseline, passed, runCommand, type CommandResult } from "@factory/validation";
 import { createRunContext, RunCancelled } from "./context.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
@@ -86,22 +86,48 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
 
     // ── ANALYZE ──────────────────────────────────────────────────────────────
     emit({ type: "stage", stage: "analyze", status: "start" });
-    let profile: RepoProfile = analyzeRepo(ws);
-    emit({ type: "info", message: `stack: ${profile.stacks.join(", ") || "unknown"}; checks: ${profile.commands.filter((c) => c.kind !== "install").map((c) => c.kind).join(", ") || "none"}` });
-    const install = commandFor(profile, "install");
-    if (install) {
-      emit({ type: "info", message: `installing dependencies: ${install.command}` });
-      const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, "install.log"), knownSecrets: secrets });
-      emit({ type: "check", label: "install", result: { kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
-      if (!passed(r)) emit({ type: "warn", message: `dependency install failed (exit ${r.exitCode}); checks may fail. See logs/install.log` });
-      profile = analyzeRepo(ws); // install may generate files that change discovery
+    // Tool environments (Python venvs) live next to the workspace, never inside it.
+    const analyzeOpts = { toolDir: join(runDir, "tools") };
+    let profile: RepoProfile = analyzeRepo(ws, analyzeOpts);
+    const projectList = profile.projects.map((p) => `${p.dir ? `${p.dir}/` : "(root)"} ${p.stack}${p.tool ? `/${p.tool}` : ""}`).join(", ");
+    emit({ type: "info", message: `projects: ${projectList || "none detected"}; checks: ${profile.commands.filter((c) => c.kind !== "install").map((c) => c.id).join(", ") || "none"}` });
+    const installs = profile.commands.filter((c) => c.kind === "install");
+    for (const install of installs) {
+      emit({ type: "info", message: `installing dependencies${install.cwd ? ` in ${install.cwd}/` : ""}: ${install.command}` });
+      const logName = `install-${install.id.replace(/[^\w.-]+/g, "_")}.log`;
+      const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets });
+      emit({ type: "check", label: "install", result: { id: install.id, kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
+      if (!passed(r)) emit({ type: "warn", message: `dependency install failed for ${install.id} (exit ${r.exitCode}); its checks will likely fail. See logs/${logName}` });
     }
+    if (installs.length) profile = analyzeRepo(ws, analyzeOpts); // installs may generate files that change discovery
     save("repo_profile.json", profile);
     ctx.profile = profile;
     ctx.checks = profile.commands.filter((c) => c.kind !== "install");
     if (ctx.checks.length === 0) emit({ type: "warn", message: "No build/lint/test commands discovered: the change cannot be validated automatically." });
     ctx.baseline = await ctx.check("baseline");
+    // A flaky failure here would make validation blind for that check all run long: re-run failures once.
+    for (const failed of ctx.baseline.results.filter((r) => !passed(r))) {
+      const cmd = ctx.checks.find((c) => c.id === failed.id);
+      if (!cmd) continue;
+      const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `baseline-retry-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`), knownSecrets: secrets });
+      emit({ type: "check", label: "baseline-retry", result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
+      if (passed(retry)) {
+        ctx.baseline.results = ctx.baseline.results.map((r) => (r.id === cmd.id ? retry : r));
+        emit({ type: "warn", message: `${cmd.id} failed once at baseline and passed on an identical re-run: the repository has a flaky test` });
+      }
+    }
     save("baseline.json", ctx.baseline);
+    await ctx.recordTooling();
+    // A check that fails BEFORE any change cannot tell us whether the change broke it: say so loudly.
+    const baselineFailures = ctx.baseline.results.filter((r) => !passed(r)).map((r) => r.id);
+    if (baselineFailures.length) {
+      result.baselineFailures = baselineFailures;
+      const all = baselineFailures.length === ctx.checks.length;
+      emit({
+        type: "warn",
+        message: `${all ? "Every check" : `${baselineFailures.join(", ")}`} already fails before any change (see logs/baseline-*.log). ${all ? "The change can NOT be validated automatically" : "Regressions in these checks cannot be detected"}: fix the repository's setup or review the change carefully.`,
+      });
+    }
     const rk = await buildRepoKnowledge(ws, profile, join(opts.rt.config.homeDir, "cache", "symbols"));
     ctx.rk = rk;
     save("repo_knowledge.json", {
@@ -231,7 +257,26 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
       save("review_summary.json", rev.summary);
     }
 
+    // ── FINAL VALIDATION (when earlier checks were scoped to touched projects) ──
+    if (ctx.partialValidation) {
+      emit({ type: "stage", stage: "validate", status: "start", detail: "final: all projects" });
+      const { run: finalRun, verdict: finalVerdict } = await ctx.validate("final");
+      save("validation_final.json", { verdict: finalVerdict, results: finalRun.results });
+      result.validation = finalVerdict;
+      if (!finalVerdict.ok) {
+        emit({ type: "stage", stage: "validate", status: "failed", detail: `final: new failures in ${finalVerdict.newFailures.map((f) => f.id).join(", ")}` });
+        const diff = await stageAndDiff(ws);
+        return finish("validation_failed", {
+          error: `The change breaks ${finalVerdict.newFailures.map((f) => f.id).join(", ")} in another project (found by the final full validation). Nothing committed.`,
+          filesChanged: diff.files,
+          diffStat: diff.stat,
+        });
+      }
+      emit({ type: "stage", stage: "validate", status: "done", detail: "final: no new failures in any project" });
+    }
+
     // ── HYGIENE ──────────────────────────────────────────────────────────────
+    await ctx.cleanTooling();
     const diff = await stageAndDiff(ws);
     result.filesChanged = diff.files;
     result.diffStat = diff.stat;

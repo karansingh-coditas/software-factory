@@ -8,7 +8,13 @@ import type { TaskBrief, Tier } from "@factory/core";
 const ORDER: Tier[] = ["S", "M", "L", "XL"];
 export const maxTier = (a: Tier, b: Tier): Tier => (ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b);
 
-const HIGH_IMPACT = /\b(migrations?|schema|database|breaking change|public api|authentication|authori[sz]ation)\b/i;
+/**
+ * Only unambiguous, structural changes, matched in the brief's one-line summary. Requirements prose is
+ * not scanned: a real brief said the endpoint "requires no authentication", and an "authentication"
+ * keyword rule raised a 7-line change from S to L (4 review passes). Words like "API" or "schema" are
+ * everywhere in ordinary feature work.
+ */
+const HIGH_IMPACT = /\b(database migrations?|schema migrations?|migrations?|alembic|alter table|drop table|breaking changes?)\b/i;
 
 export interface TierSignals {
   /** Files the Explorer says must change or be created, if exploration ran. */
@@ -23,8 +29,7 @@ export function tierFloor(brief: TaskBrief, signals: TierSignals = {}): { tier: 
     if (ORDER.indexOf(t) > ORDER.indexOf(tier)) tier = t;
     reasons.push(why);
   };
-  const text = [brief.summary, ...brief.requirements.map((r) => r.text)].join(" ");
-  if (HIGH_IMPACT.test(text)) bump("L", "touches schema/API/auth");
+  if (HIGH_IMPACT.test(brief.summary)) bump("L", "migration or breaking change");
   // Requirement count is deliberately NOT a signal: Triage lists each example as a requirement, and in
   // evals a ">= 5 requirements" rule promoted 11 of 18 one-file tasks to M (planner + 3 reviews for nothing).
   if ((signals.files ?? 0) >= 6) bump("L", `${signals.files} files involved`);

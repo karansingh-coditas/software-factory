@@ -50,6 +50,8 @@ export interface RunDetail extends RunListItem {
   durationMs?: number;
   filesChanged?: { status: string; path: string }[];
   checks?: { kind: string; verdict: string }[];
+  /** Checks that already failed before any change: the change was not validated against them. */
+  baselineFailures?: string[];
   assumptions?: TaskBrief["assumptions"];
   findings?: ReviewFinding[];
 }

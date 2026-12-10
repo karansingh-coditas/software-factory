@@ -1,5 +1,5 @@
 /** Shared, per-run state and helpers passed to every stage. */
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RepoKnowledge } from "@factory/agents";
 import type { CommitIdentity } from "@factory/git";
@@ -12,7 +12,8 @@ import {
   type FactoryPiRuntime,
 } from "@factory/pi-runtime";
 import type { DiscoveredCommand, RepoProfile } from "@factory/repo-intel";
-import { passed, runChecks, type CheckRun } from "@factory/validation";
+import { git } from "@factory/git";
+import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type ValidationVerdict } from "@factory/validation";
 import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, Stage } from "./types.ts";
 
@@ -32,14 +33,36 @@ export interface RunContext {
   save(name: string, data: unknown): void;
   /** Invoke an agent with rate-limit retry, event forwarding and usage accounting. */
   agent<S extends TSchema>(spec: AgentSpec<S>, prompt: string, customTools?: readonly CustomTool[]): Promise<AgentOutcome<Static<S>>>;
-  /** Run all checks and emit their results. */
-  check(label: string): Promise<CheckRun>;
+  /**
+   * Run checks and emit their results. With `scope: "changed"`, only checks of projects the working
+   * tree changes touch (plus root-level checks) run; a final full run catches cross-project breakage.
+   */
+  check(label: string, opts?: { scope?: "all" | "changed" }): Promise<CheckRun>;
+  /**
+   * check() + baseline comparison. A check that newly fails is re-run once: if it then passes, it is
+   * treated as flaky (warned about, not blamed on the change) instead of failing the run.
+   */
+  validate(label: string, opts?: { scope?: "all" | "changed" }): Promise<{ run: CheckRun; verdict: ValidationVerdict; flaky: string[] }>;
+  /** True once any scoped check run skipped a project (a full final validation is then required). */
+  partialValidation: boolean;
+  /** Files changed by installs/checks before any agent ran (e.g. a tracked *.egg-info): not part of the change. */
+  toolingPaths: string[];
+  /** Record files the tooling changed during install + baseline. Call before any agent runs. */
+  recordTooling(): Promise<void>;
+  /** Revert tooling-generated files so they never enter a snapshot, diff or commit. */
+  cleanTooling(): Promise<void>;
   // Filled in as the run progresses.
   profile?: RepoProfile;
   checks?: DiscoveredCommand[];
   baseline?: CheckRun;
   rk?: RepoKnowledge;
   baseSha?: string;
+}
+
+/** Paths that differ from HEAD in the working tree (tracked changes and new files). */
+async function changedPaths(ws: string): Promise<string[]> {
+  const out = (await git(ws, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout;
+  return out.split("\0").filter(Boolean).map((e) => e.slice(3).replace(/\\/g, "/"));
 }
 
 export class RunCancelled extends Error {
@@ -94,10 +117,58 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       ctx.usage.outputTokens += out.usage.outputTokens;
       return out;
     },
-    async check(label) {
-      const run = await runChecks(ctx.checks ?? [], { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets });
-      for (const r of run.results) ctx.emit({ type: "check", label, result: { kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
+    partialValidation: false,
+    async check(label, checkOpts) {
+      let selected = ctx.checks ?? [];
+      if (checkOpts?.scope === "changed" && selected.some((c) => c.cwd)) {
+        const changed = await changedPaths(ws);
+        const scoped = selected.filter((c) => !c.cwd || changed.some((f) => f.startsWith(`${c.cwd}/`)));
+        if (scoped.length < selected.length) {
+          ctx.partialValidation = true;
+          const skipped = selected.filter((c) => !scoped.includes(c)).map((c) => c.id);
+          ctx.emit({ type: "info", message: `checking only the projects this change touches; skipped ${skipped.join(", ")} (validated in the final full run)` });
+        }
+        selected = scoped;
+      }
+      const run = await runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets });
+      for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
       return run;
+    },
+    async validate(label, checkOpts) {
+      if (!ctx.baseline) throw new Error("validate() before baseline");
+      const run = await ctx.check(label, checkOpts);
+      let verdict = compareToBaseline(ctx.baseline, run);
+      const flaky: string[] = [];
+      for (const failure of verdict.newFailures) {
+        const cmd = (ctx.checks ?? []).find((c) => c.id === failure.id);
+        if (!cmd) continue;
+        const retryLabel = `${label}-retry`;
+        const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
+        const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets });
+        ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
+        if (passed(retry)) {
+          flaky.push(cmd.id);
+          run.results = run.results.map((r) => (r.id === cmd.id ? retry : r));
+          ctx.emit({ type: "warn", message: `${cmd.id} failed once and passed on an identical re-run: probably a flaky test, not caused by the change (first run: logs/${label}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log)` });
+        }
+      }
+      if (flaky.length) verdict = compareToBaseline(ctx.baseline, run);
+      return { run, verdict, flaky };
+    },
+    toolingPaths: [],
+    async recordTooling() {
+      ctx.toolingPaths = await changedPaths(ws);
+      if (ctx.toolingPaths.length) {
+        ctx.emit({ type: "info", message: `installs/checks modify ${ctx.toolingPaths.length} file(s) on their own (${ctx.toolingPaths.slice(0, 3).join(", ")}${ctx.toolingPaths.length > 3 ? ", …" : ""}); they are kept out of the change` });
+      }
+      await ctx.cleanTooling();
+    },
+    async cleanTooling() {
+      if (!ctx.toolingPaths.length) return;
+      const tracked = new Set((await git(ws, ["ls-files", "-z", "--", ...ctx.toolingPaths])).stdout.split("\0").filter(Boolean).map((p) => p.replace(/\\/g, "/")));
+      const trackedPaths = ctx.toolingPaths.filter((p) => tracked.has(p));
+      if (trackedPaths.length) await git(ws, ["checkout", "-q", "HEAD", "--", ...trackedPaths]);
+      for (const p of ctx.toolingPaths.filter((x) => !tracked.has(x))) rmSync(join(ws, p), { force: true, recursive: true });
     },
   };
   return ctx;

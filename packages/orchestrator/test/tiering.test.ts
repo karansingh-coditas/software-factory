@@ -27,6 +27,11 @@ describe("tiering", () => {
     expect(tierFloor(brief(1, "add a database migration for orders")).tier).toBe("L");
   });
 
+  it("is not fooled by ordinary words in requirements (regression: 'requires no authentication' → L)", () => {
+    const b = brief(3, "the endpoint requires no authentication and returns the API schema version");
+    expect(tierFloor({ ...b, summary: "Add a public GET /api/version endpoint" }).tier).toBe("S");
+  });
+
   it("takes the higher of triage and floor", () => {
     expect(maxTier("S", "M")).toBe("M");
     expect(maxTier("L", "M")).toBe("L");

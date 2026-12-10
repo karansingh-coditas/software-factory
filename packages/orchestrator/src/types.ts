@@ -14,7 +14,7 @@ export type RunEvent =
   | { type: "warn"; message: string }
   | { type: "agent"; event: AgentEvent }
   | { type: "rate_limited"; role: string; waitMs: number; attempt: number }
-  | { type: "check"; label: string; result: { kind: string; command: string; ok: boolean; durationMs: number } }
+  | { type: "check"; label: string; result: { id?: string; kind: string; command: string; ok: boolean; durationMs: number } }
   | { type: "finding"; round: number; finding: ReviewFinding };
 
 export type RunStatus =
@@ -74,6 +74,8 @@ export interface RunResult {
   filesChanged?: ChangedFile[];
   diffStat?: string;
   validation?: ValidationVerdict;
+  /** Checks that already failed before any change: the change could not be validated against them. */
+  baselineFailures?: string[];
   hygiene?: HygieneFinding[];
   questions?: TaskBrief["questions"];
   error?: string;

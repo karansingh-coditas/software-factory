@@ -34,7 +34,7 @@ export interface UnitsResult {
 }
 
 function failingResults(run: CheckRun, verdict: ValidationVerdict): CommandResult[] {
-  return run.results.filter((r) => verdict.newFailures.some((f) => f.kind === r.kind));
+  return run.results.filter((r) => verdict.newFailures.some((f) => f.id === r.id));
 }
 
 export async function executeUnits(ctx: RunContext, args: { task: string; brief: TaskBrief; plan: Plan; explorerRelated: string[]; explorerNotes?: string }): Promise<UnitsResult> {
@@ -42,12 +42,13 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
   if (!rk || !profile || !baseline || !ctx.baseSha) throw new Error("executeUnits called before analysis");
   const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
   const maxFix = ctx.opts.maxFixAttempts ?? 2;
-  const checkKinds = checks.map((c) => c.kind);
+  const checkKinds = checks.map((c) => c.id);
   const runCheckTool = createRunCheckTool({
     workspaceDir: ws,
     commands: checks,
     timeoutMs: ctx.checkTimeoutMs,
     knownSecrets: ctx.rt.knownSecrets,
+    baseline,
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });
 
@@ -94,10 +95,9 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
       }
 
       ctx.emit({ type: "stage", stage: "validate", status: "start", detail: unit.id });
-      lastRun = await ctx.check(`${unit.id}-attempt${attempt}`);
-      verdict = compareToBaseline(baseline, lastRun);
+      ({ run: lastRun, verdict } = await ctx.validate(`${unit.id}-attempt${attempt}`, { scope: "changed" }));
       ctx.save(`validation_${unit.id}_attempt${attempt}.json`, { verdict, results: lastRun.results });
-      ctx.emit({ type: "stage", stage: "validate", status: verdict.ok ? "done" : "failed", detail: verdict.ok ? `${unit.id}: no new failures` : `${unit.id}: new failures in ${verdict.newFailures.map((f) => f.kind).join(", ")}` });
+      ctx.emit({ type: "stage", stage: "validate", status: verdict.ok ? "done" : "failed", detail: verdict.ok ? `${unit.id}: no new failures` : `${unit.id}: new failures in ${verdict.newFailures.map((f) => f.id).join(", ")}` });
       if (verdict.ok) {
         ok = true;
         break;
@@ -109,6 +109,7 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
       let tasks: FixTask[] | undefined;
       if (ctx.opts.failureAnalysis !== false) {
         ctx.emit({ type: "stage", stage: "analyze_failure", status: "start", detail: unit.id });
+        await ctx.cleanTooling();
         const diff = await currentDiff(ctx, head);
         const analysis = await ctx.agent(analystSpec(ws), renderAnalysisPrompt({ unit, failures, diff, maxChars: Math.floor(budget * 0.4) }));
         if (analysis.ok) {
@@ -129,9 +130,10 @@ export async function executeUnits(ctx: RunContext, args: { task: string; brief:
       await restoreWorkspace(ws, head);
       outcomes.push({ unitId: unit.id, title: unit.title, status: "failed", attempts, files: [], outOfScope: [], ...(unitResult ? { result: unitResult } : {}) });
       ctx.emit({ type: "warn", message: `${unit.id} still fails after ${attempts} attempt(s); rolled back to the last good snapshot` });
-      return { ok: false, outcomes, head, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}), error: `Unit ${unit.id} (${unit.title}) could not be made to pass: ${verdict?.newFailures.map((f) => f.kind).join(", ")}` };
+      return { ok: false, outcomes, head, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}), error: `Unit ${unit.id} (${unit.title}) could not be made to pass: ${verdict?.newFailures.map((f) => f.id).join(", ")}` };
     }
 
+    await ctx.cleanTooling();
     const snap: Snapshot = await snapshotWorkspace(ws, ctx.runId, unit.id, head, ctx.identity);
     const files = await changedBetween(ws, head, snap.commit);
     const declared = new Set([...unit.targetFiles, ...unit.newFiles]);

@@ -20,7 +20,7 @@ describe("analyzeRepo", () => {
     const p = analyzeRepo(gitRepo(join(FIXTURES, "node-strings")));
     expect(p.stacks).toEqual(["node"]);
     expect(p.packageManager).toBe("npm");
-    expect(p.commands).toEqual([{ kind: "test", command: "npm test", source: "package.json#scripts.test" }]);
+    expect(p.commands).toEqual([{ id: "test", kind: "test", command: "npm test", source: "package.json#scripts.test", cwd: "" }]);
     expect(p.languages).toEqual({ JavaScript: 2 });
     expect(p.hasTests).toBe(true);
     expect(renderRepoSummary(p)).toContain("src/strings.js");
@@ -38,9 +38,9 @@ describe("analyzeRepo", () => {
     const p = analyzeRepo(gitRepo({ "package.json": pkg, "pnpm-lock.yaml": "" }));
     expect(p.packageManager).toBe("pnpm");
     expect(p.commands).toEqual([
-      { kind: "install", command: "pnpm install --frozen-lockfile", source: "package.json#dependencies" },
-      { kind: "build", command: "pnpm run build", source: "package.json#scripts.build" },
-      { kind: "lint", command: "pnpm run lint", source: "package.json#scripts.lint" },
+      { id: "install", kind: "install", command: "pnpm install --frozen-lockfile", source: "package.json#dependencies", cwd: "" },
+      { id: "build", kind: "build", command: "pnpm run build", source: "package.json#scripts.build", cwd: "" },
+      { id: "lint", kind: "lint", command: "pnpm run lint", source: "package.json#scripts.lint", cwd: "" },
     ]);
   });
 

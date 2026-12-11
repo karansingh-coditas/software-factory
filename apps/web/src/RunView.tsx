@@ -1,6 +1,66 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  CodeBlock,
+  Field,
+  FieldLabel,
+  Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemTitle,
+  Kbd,
+  Label,
+  PageState,
+  RadioGroup,
+  RadioGroupItem,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+  toast,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@coditas-ai/sunset-ui";
+import {
+  CheckCircleIcon,
+  ClipboardTextIcon,
+  GitCommitIcon,
+  MinusCircleIcon,
+  ProhibitIcon,
+  QuestionIcon,
+  RocketLaunchIcon,
+  StopCircleIcon,
+  WarningIcon,
+  XCircleIcon,
+} from "@phosphor-icons/react";
 import { api, streamRun, type RunDetail, type StreamEvent } from "./api.ts";
-import { ActivityLog, DiffView, StatusPill, Timeline, stageLabel } from "./components.tsx";
+import { ActivityLog, DiffView, ErrorAlert, StatusPill, Timeline, stageLabel, useConfirm } from "./components.tsx";
 
 type Navigate = (runId: string) => void;
 
@@ -21,6 +81,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
   /** Phase picked in the timeline: the Activity tab then shows only its logs, in detail. */
   const [phase, setPhase] = useState<string>();
   const refreshTimer = useRef<number | undefined>(undefined);
+  const [confirm, confirmDialog] = useConfirm();
 
   const refresh = useCallback(async () => {
     try {
@@ -62,8 +123,8 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
     if (detail && !!detail.archived !== archivedInList) void refresh();
   }, [archivedInList, detail, refresh]);
 
-  if (error && !detail) return <div className="page"><div className="error">{error}</div></div>;
-  if (!detail) return <div className="page"><div className="muted">Loading…</div></div>;
+  if (error && !detail) return <div className="page"><ErrorAlert>{error}</ErrorAlert></div>;
+  if (!detail) return <div className="page"><PageState state="loading" title="Loading the run…" /></div>;
 
   const after = async (p: Promise<unknown>) => {
     await p;
@@ -72,68 +133,139 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
   };
 
   const remove = async () => {
-    if (!window.confirm("Delete this run permanently? Its workspace, diff, logs and commit plan are removed from disk. This cannot be undone.")) return;
+    if (!(await confirm({ title: "Delete this run permanently?", description: "Its workspace, diff, logs and commit plan are removed from disk. This cannot be undone.", action: "Delete", destructive: true }))) return;
     // Leave the page first so nothing keeps showing (or polling) the run while it is removed.
     location.hash = "/new";
     try {
       await api.deleteRun(runId);
     } catch (e) {
-      window.alert(`Could not delete the run: ${(e as Error).message}`);
+      toast.error("Could not delete the run", { description: (e as Error).message });
     }
     onChanged();
   };
 
   return (
     <div className="page">
-      <div className="card">
-        <div className="run-head">
-          <div className="grow">
-            <h1>{runTitle(detail)}</h1>
-            <p className="run-sub">{detail.summary ?? detail.task.split("\n")[0]}</p>
+      <Card>
+        <CardHeader>
+          <div className="run-head">
+            <div className="grow">
+              <CardTitle level={1}>{runTitle(detail)}</CardTitle>
+              <CardDescription>{detail.summary ?? detail.task.split("\n")[0]}</CardDescription>
+            </div>
+            <StatusPill status={detail.status} stage={detail.stage} />
           </div>
-          <StatusPill status={detail.status} stage={detail.stage} />
-        </div>
-        <div className="facts">
-          <span>Repo <b className="mono">{detail.source}</b></span>
-          {detail.branch ? <span>Branch <b className="mono">{detail.branch}</b>{detail.baseBranch ? <> from <b className="mono">{detail.baseBranch}</b></> : null}</span> : null}
-          {detail.tier ? <span className="tier" title={detail.tierInfo?.description}>Tier <b>{detail.tierInfo?.label ?? detail.tier}</b></span> : null}
-          {detail.usage ? <span><b>{detail.usage.agentCalls}</b> agent calls · <b>{formatTokens(detail.usage.inputTokens + detail.usage.outputTokens)}</b> tokens</span> : null}
-          {detail.durationMs ? <span><b>{Math.round(detail.durationMs / 1000)}s</b></span> : null}
-          {detail.parentRunId ? <span>Follows <a href={`#/runs/${detail.parentRunId}`}>{detail.parentRunId}</a></span> : null}
-          <span className="mono">{detail.runId}</span>
-        </div>
-        <div style={{ marginTop: 14 }}>
-          <Timeline events={events} finished={!detail.running && streamDone} selected={phase} onSelect={setPhase} />
-        </div>
-        {detail.actions.cancel ? (
-          <div className="row" style={{ marginTop: 12 }}>
-            <button className="btn danger" onClick={() => void after(api.cancel(runId))}>Cancel run</button>
-            <span className="hint">Stops at the next stage boundary; nothing is committed.</span>
+        </CardHeader>
+        <CardContent>
+          <div className="facts">
+            <span>Repo <b className="mono">{detail.source}</b></span>
+            {detail.branch ? <span>Branch <b className="mono">{detail.branch}</b>{detail.baseBranch ? <> from <b className="mono">{detail.baseBranch}</b></> : null}</span> : null}
+            {detail.tier ? (
+              detail.tierInfo?.description ? (
+                <Tooltip>
+                  <TooltipTrigger merge>
+                    <span className="tier">Tier <b>{detail.tierInfo?.label ?? detail.tier}</b></span>
+                  </TooltipTrigger>
+                  <TooltipContent>{detail.tierInfo.description}</TooltipContent>
+                </Tooltip>
+              ) : (
+                <span>Tier <b>{detail.tierInfo?.label ?? detail.tier}</b></span>
+              )
+            ) : null}
+            {detail.usage ? <span><b>{detail.usage.agentCalls}</b> agent calls · <b>{formatTokens(detail.usage.inputTokens + detail.usage.outputTokens)}</b> tokens</span> : null}
+            {detail.durationMs ? <span><b>{Math.round(detail.durationMs / 1000)}s</b></span> : null}
+            {detail.parentRunId ? <span>Follows <a href={`#/runs/${detail.parentRunId}`}>{detail.parentRunId}</a></span> : null}
+            <span className="mono">{detail.runId}</span>
           </div>
+          <div className="timeline-wrap">
+            <Timeline events={events} finished={!detail.running && streamDone} selected={phase} onSelect={setPhase} />
+          </div>
+        </CardContent>
+        {detail.actions.cancel || detail.actions.archive ? (
+          <CardFooter>
+            <div className="footer-actions">
+              {detail.actions.cancel ? (
+                <div className="row">
+                  <Button variant="outline-destructive" size="small" onClick={() => void after(api.cancel(runId))}>Cancel run</Button>
+                  <span className="hint">Stops at the next stage boundary; nothing is committed.</span>
+                </div>
+              ) : null}
+              {detail.actions.archive ? (
+                <div className="row">
+                  <Button variant="secondary" size="small" onClick={() => void after(api.archive(runId))}>Archive</Button>
+                  <span className="hint">Hides the run from the list. Nothing is deleted; you can restore it from the archive.</span>
+                </div>
+              ) : null}
+            </div>
+          </CardFooter>
         ) : null}
-        {detail.actions.archive ? (
-          <div className="row" style={{ marginTop: 12 }}>
-            <button className="btn" onClick={() => void after(api.archive(runId))}>Archive</button>
-            <span className="hint">Hides the run from the list. Nothing is deleted; you can restore it from the archive.</span>
-          </div>
-        ) : null}
-      </div>
+      </Card>
 
       <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} after={after} />
 
       {detail.archived ? (
-        <div className="card archived-banner row">
-          <span className="grow">
-            <b>Archived</b> {new Date(detail.archived.archivedAt).toLocaleString()} by {detail.archived.archivedBy}. Its data is kept.
-          </span>
-          <button className="btn" onClick={() => void after(api.unarchive(runId))}>Restore to runs</button>
-          {detail.actions.delete ? <button className="btn danger" onClick={() => void remove()}>Delete permanently</button> : null}
-        </div>
+        <Alert>
+          <AlertTitle>Archived</AlertTitle>
+          <AlertDescription>
+            {new Date(detail.archived.archivedAt).toLocaleString()} by {detail.archived.archivedBy}. Its data is kept.
+          </AlertDescription>
+          <AlertAction>
+            <div className="row">
+              <Button variant="secondary" size="small" onClick={() => void after(api.unarchive(runId))}>Restore to runs</Button>
+              {detail.actions.delete ? <Button variant="outline-destructive" size="small" onClick={() => void remove()}>Delete permanently</Button> : null}
+            </div>
+          </AlertAction>
+        </Alert>
       ) : null}
-      {error ? <div className="error">{error}</div> : null}
+      {error ? <ErrorAlert>{error}</ErrorAlert> : null}
 
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
+      {confirmDialog}
     </div>
+  );
+}
+
+// ── Question options (shared by blocking and non-blocking questions) ────────
+
+type Option = { id: string; label: string; tradeoffs: string };
+
+/** The options of one question as radio choices, plus "Something else" with its own answer box. */
+function OptionChoices({ name, options, value, onChange, custom, onCustom, recommendedId, recommendedLabel }: {
+  name: string;
+  options: Option[];
+  value: string;
+  onChange: (v: string) => void;
+  custom: string;
+  onCustom: (v: string) => void;
+  recommendedId?: string | undefined;
+  recommendedLabel: string;
+}) {
+  return (
+    <RadioGroup value={value} onValueChange={onChange}>
+      {options.map((o) => (
+        <div className="option" key={o.id}>
+          <RadioGroupItem value={o.id} id={`${name}-${o.id}`} />
+          <div className="grow">
+            <Label htmlFor={`${name}-${o.id}`}>
+              {o.label}
+              {o.id === recommendedId ? <span className="badge-gap"><Badge variant="violet">{recommendedLabel}</Badge></span> : null}
+            </Label>
+            <div className="hint">{o.tradeoffs}</div>
+          </div>
+        </div>
+      ))}
+      <div className="option">
+        <RadioGroupItem value="__custom" id={`${name}-__custom`} />
+        <div className="grow">
+          <Label htmlFor={`${name}-__custom`}>Something else</Label>
+          {value === "__custom" ? (
+            <div className="option-custom">
+              <Textarea value={custom} onChange={(e) => onCustom(e.target.value)} placeholder="Your answer" aria-label="Your answer" />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </RadioGroup>
   );
 }
 
@@ -147,9 +279,9 @@ function QuestionsTab({ detail, after }: { detail: RunDetail; after: (p: Promise
   if (!questions.length) return <div className="muted">The factory has not asked anything. Agents ask here when a crucial assumption or a knowledge gap could change what gets built.</div>;
   const open = questions.filter((q) => q.status === "open");
   return (
-    <div>
+    <div className="stack">
       {open.length && detail.actions.answerQuestions ? (
-        <p className="hint" style={{ marginTop: 0 }}>
+        <p className="hint">
           The run did not stop: it is going with the recommended option. Answer only if that is wrong. A different answer reaches the run like a change request, and the plan is updated.
         </p>
       ) : null}
@@ -169,55 +301,61 @@ function AskedQuestionItem({ q, detail, after }: { q: AskedQuestion; detail: Run
     : q.status === "closed" ? `Not answered: the run went with "${recommended?.label}"`
     : canAnswer ? null : `Open: the run is going with "${recommended?.label}"`;
   return (
-    <div className="question">
-      <div className="row" style={{ gap: 8, alignItems: "baseline" }}>
-        <span className="mono hint">{q.id}</span>
-        <b className="grow">{q.question}</b>
-        <span className="pill" title={q.kind === "knowledge_gap" ? "The agent lacked knowledge it could not look up" : "Getting this wrong would change what gets built"}>
-          {q.kind === "knowledge_gap" ? "knowledge gap" : "crucial assumption"}
-        </span>
-      </div>
-      <div className="hint" style={{ margin: "4px 0 8px", whiteSpace: "pre-wrap" }}>{q.context} <span className="mono">({q.role})</span></div>
-      {canAnswer ? (
-        <>
-          {q.options.map((o) => (
-            <label className="option" key={o.id}>
-              <input type="radio" name={`${detail.runId}-${q.id}`} checked={choice === o.id} onChange={() => setChoice(o.id)} />
-              <span>
-                <b>{o.label}</b>{o.id === q.recommendedOptionId ? <span className="pill accent" style={{ marginLeft: 6 }}>going with this</span> : null}
-                <div className="hint">{o.tradeoffs}</div>
-              </span>
-            </label>
-          ))}
-          <label className="option">
-            <input type="radio" name={`${detail.runId}-${q.id}`} checked={choice === "__custom"} onChange={() => setChoice("__custom")} />
-            <span className="grow">
-              <b>Something else</b>
-              {choice === "__custom" ? <textarea style={{ marginTop: 6 }} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="Your answer" /> : null}
-            </span>
-          </label>
-          {error ? <div className="error">{error}</div> : null}
-          <button
-            className="btn primary"
-            disabled={busy || (choice === "__custom" && !custom.trim())}
-            onClick={() => void run(() => after(api.answerQuestion(detail.runId, q.id, choice === "__custom" ? { text: custom } : { optionId: choice })))}
-          >
-            {choice === q.recommendedOptionId ? "Confirm" : "Answer"}
-          </button>
-        </>
-      ) : (
-        <div className="hint">{outcome}</div>
-      )}
-    </div>
+    <Card variant="outline" size="sm">
+      <CardHeader>
+        <div className="question-head">
+          <span className="mono hint">{q.id}</span>
+          <b className="grow">{q.question}</b>
+          <Tooltip>
+            <TooltipTrigger merge>
+              <span><Badge variant="outline">{q.kind === "knowledge_gap" ? "knowledge gap" : "crucial assumption"}</Badge></span>
+            </TooltipTrigger>
+            <TooltipContent>{q.kind === "knowledge_gap" ? "The agent lacked knowledge it could not look up" : "Getting this wrong would change what gets built"}</TooltipContent>
+          </Tooltip>
+        </div>
+        <CardDescription>
+          <span className="pre-wrap">{q.context}</span> <span className="mono">({q.role})</span>
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {canAnswer ? (
+          <div className="stack">
+            <OptionChoices
+              name={`${detail.runId}-${q.id}`}
+              options={q.options}
+              value={choice ?? ""}
+              onChange={setChoice}
+              custom={custom}
+              onCustom={setCustom}
+              recommendedId={q.recommendedOptionId}
+              recommendedLabel="going with this"
+            />
+            {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+            <div>
+              <Button
+                size="small"
+                loading={busy}
+                disabled={choice === "__custom" && !custom.trim()}
+                onClick={() => void run(() => after(api.answerQuestion(detail.runId, q.id, choice === "__custom" ? { text: custom } : { optionId: choice! })))}
+              >
+                {choice === q.recommendedOptionId ? "Confirm" : "Answer"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="hint">{outcome}</div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
 // ── Mid-run change requests ─────────────────────────────────────────────────
 
-const CHANGE_STATUS: Record<string, { label: string; cls: string; hint: string }> = {
-  queued: { label: "queued", cls: "", hint: "Waiting for the next step that can take it" },
-  delivered: { label: "delivered", cls: "running", hint: "An agent has taken it into account; the plan is updated at the next checkpoint" },
-  applied: { label: "applied", cls: "ok", hint: "Requirements and remaining plan now include it" },
+const CHANGE_STATUS: Record<string, { label: string; variant: "secondary" | "info" | "success"; hint: string }> = {
+  queued: { label: "queued", variant: "secondary", hint: "Waiting for the next step that can take it" },
+  delivered: { label: "delivered", variant: "info", hint: "An agent has taken it into account; the plan is updated at the next checkpoint" },
+  applied: { label: "applied", variant: "success", hint: "Requirements and remaining plan now include it" },
 };
 
 /** Change what a running run does, like typing to a coding agent while it works (or pressing Esc first). Sits at the bottom of the logs panel. */
@@ -237,29 +375,38 @@ function InstructionsComposer({ detail, after }: { detail: RunDetail; after: (p:
   const ready = !busy && !!text.trim();
   return (
     <div className="composer">
-      <div className="composer-label">Send additional instructions</div>
-      <textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="Tell the factory what else to do, change, or consider…"
-        aria-label="Additional instructions"
-        rows={1}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            if (ready) send("steer");
-          }
-        }}
-      />
-      {error ? <div className="error" style={{ marginTop: 6 }}>{error}</div> : null}
+      <Field>
+        <FieldLabel htmlFor={`instructions-${detail.runId}`}>Send additional instructions</FieldLabel>
+        <Textarea
+          id={`instructions-${detail.runId}`}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Tell the factory what else to do, change, or consider…"
+          rows={1}
+          maxHeight={200}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (ready) send("steer");
+            }
+          }}
+        />
+      </Field>
+      {error ? <ErrorAlert>{error}</ErrorAlert> : null}
       <div className="composer-foot">
-        <span className="kbd-chip" title="Shift+Enter for a new line">Enter to send</span>
-        <button className="btn" disabled={!ready} onClick={() => send("interrupt")} title="Stop the current step and restart it with your instructions">
-          Interrupt &amp; apply now
-        </button>
-        <button className="btn primary" disabled={!ready} onClick={() => send("steer")} title="The running agent sees it after its current step (Enter)">
-          Send
-        </button>
+        <span className="hint" title="Shift+Enter for a new line"><Kbd>Enter</Kbd> to send</span>
+        <Tooltip>
+          <TooltipTrigger merge>
+            <Button variant="secondary" size="small" disabled={!ready} onClick={() => send("interrupt")}>Interrupt &amp; apply now</Button>
+          </TooltipTrigger>
+          <TooltipContent>Stop the current step and restart it with your instructions</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger merge>
+            <Button size="small" disabled={!ready} onClick={() => send("steer")}>Send</Button>
+          </TooltipTrigger>
+          <TooltipContent>The running agent sees it after its current step (Enter)</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );
@@ -272,29 +419,33 @@ function InstructionsTab({ detail }: { detail: RunDetail }) {
     return <div className="muted">{detail.actions.change ? "No instructions sent yet. Use the box below to add, drop or correct something without starting over." : "No instructions were sent to this run."}</div>;
   }
   return (
-    <div>
-      {changes.length ? (
-        <ul className="changes-list" style={{ marginTop: 0 }}>
-          {changes.map((c) => {
-            const st = CHANGE_STATUS[c.status] ?? CHANGE_STATUS.queued!;
-            return (
-              <li key={c.id}>
-                <span className="mono">{c.id}</span>
-                <span className="text">
-                  {c.text}
-                  <div className="hint">
-                    {new Date(c.at).toLocaleTimeString()}
-                    {c.mode === "interrupt" ? " · interrupt" : ""}
-                    {c.seenBy.length ? ` · seen by ${c.seenBy.join(", ")}` : ""}
-                  </div>
-                </span>
-                <span className={`pill ${st.cls}`} title={st.hint}>{st.label}</span>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-    </div>
+    <ItemGroup>
+      {changes.map((c) => {
+        const st = CHANGE_STATUS[c.status] ?? CHANGE_STATUS.queued!;
+        return (
+          <Item key={c.id} variant="outline" size="sm">
+            <ItemContent>
+              <ItemTitle><span className="mono">{c.id}</span></ItemTitle>
+              <ItemDescription lines="all">
+                <span className="pre-wrap">{c.text}</span>
+                <br />
+                {new Date(c.at).toLocaleTimeString()}
+                {c.mode === "interrupt" ? " · interrupt" : ""}
+                {c.seenBy.length ? ` · seen by ${c.seenBy.join(", ")}` : ""}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Tooltip>
+                <TooltipTrigger merge>
+                  <span><Badge variant={st.variant}>{st.label}</Badge></span>
+                </TooltipTrigger>
+                <TooltipContent>{st.hint}</TooltipContent>
+              </Tooltip>
+            </ItemActions>
+          </Item>
+        );
+      })}
+    </ItemGroup>
   );
 }
 
@@ -307,7 +458,7 @@ function Decision({ detail, onNavigate, after }: { detail: RunDetail; onNavigate
   if (detail.actions.approve) return <CommitsCard detail={detail} after={after} />;
   if (detail.actions.push) return <PushCard detail={detail} after={after} />;
   if (detail.status === "pushed") return <PushedCard detail={detail} after={after} />;
-  if (detail.actions.retry) return <RetryCard detail={detail} onNavigate={onNavigate} tone={detail.status === "cancelled" || detail.status === "no_changes" ? "info" : "bad"} />;
+  if (detail.actions.retry) return <RetryCard detail={detail} onNavigate={onNavigate} neutral={detail.status === "cancelled" || detail.status === "no_changes"} />;
   return null;
 }
 
@@ -338,37 +489,53 @@ function QuestionsCard({ detail, onNavigate }: { detail: RunDetail; onNavigate: 
   const final = Object.fromEntries(questions.map((q) => [q.id, answers[q.id] === "__custom" ? custom[q.id] ?? "" : answers[q.id] ?? ""]));
   const complete = questions.every((q) => !q.blocking || final[q.id]?.trim());
   return (
-    <div className="card decision warn">
-      <h2>❓ The factory needs your input</h2>
-      <p className="muted" style={{ marginTop: 0 }}>Your answers start a follow-up run with the same task.</p>
-      {questions.map((q) => (
-        <div className="question" key={q.id}>
-          <div style={{ fontWeight: 600 }}>{q.question}{q.blocking ? "" : <span className="hint"> (optional)</span>}</div>
-          <div className="hint" style={{ margin: "4px 0 8px", whiteSpace: "pre-wrap" }}>{q.context}</div>
-          {q.options.map((o) => (
-            <label className="option" key={o.id}>
-              <input type="radio" name={q.id} checked={answers[q.id] === o.id} onChange={() => setAnswers({ ...answers, [q.id]: o.id })} />
-              <span>
-                <b>{o.label}</b>{q.recommendedOptionId === o.id ? <span className="pill accent" style={{ marginLeft: 6 }}>recommended</span> : null}
-                <div className="hint">{o.tradeoffs}</div>
-              </span>
-            </label>
+    <Card tone="warning" attention>
+      <CardHeader>
+        <CardTitle icon={<QuestionIcon weight="duotone" />}>The factory needs your input</CardTitle>
+        <CardDescription>Your answers start a follow-up run with the same task.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="stack">
+          {questions.map((q) => (
+            <Card variant="outline" size="sm" key={q.id}>
+              <CardHeader>
+                <b>{q.question}{q.blocking ? "" : <span className="hint"> (optional)</span>}</b>
+                <CardDescription><span className="pre-wrap">{q.context}</span></CardDescription>
+              </CardHeader>
+              <CardContent>
+                <OptionChoices
+                  name={q.id}
+                  options={q.options}
+                  value={answers[q.id] ?? ""}
+                  onChange={(v) => setAnswers({ ...answers, [q.id]: v })}
+                  custom={custom[q.id] ?? ""}
+                  onCustom={(v) => setCustom({ ...custom, [q.id]: v })}
+                  recommendedId={q.recommendedOptionId}
+                  recommendedLabel="recommended"
+                />
+              </CardContent>
+            </Card>
           ))}
-          <label className="option">
-            <input type="radio" name={q.id} checked={answers[q.id] === "__custom"} onChange={() => setAnswers({ ...answers, [q.id]: "__custom" })} />
-            <span className="grow">
-              <b>Something else</b>
-              {answers[q.id] === "__custom" ? (
-                <textarea style={{ marginTop: 6 }} value={custom[q.id] ?? ""} onChange={(e) => setCustom({ ...custom, [q.id]: e.target.value })} placeholder="Your answer" />
-              ) : null}
-            </span>
-          </label>
+          {error ? <ErrorAlert>{error}</ErrorAlert> : null}
         </div>
-      ))}
-      {error ? <div className="error">{error}</div> : null}
-      <button className="btn primary" disabled={busy || !complete} onClick={() => void run(async () => onNavigate((await api.answer(detail.runId, final)).runId))}>
-        Continue with these answers
-      </button>
+      </CardContent>
+      <CardFooter>
+        <Button loading={busy} disabled={!complete} onClick={() => void run(async () => onNavigate((await api.answer(detail.runId, final)).runId))}>
+          Continue with these answers
+        </Button>
+      </CardFooter>
+    </Card>
+  );
+}
+
+type Finding = NonNullable<RunDetail["findings"]>[number];
+
+function FindingRow({ f, suggested }: { f: Finding; suggested?: boolean }) {
+  return (
+    <div className={`finding ${f.severity}`}>
+      <b>[{f.severity}/{f.concern}]</b> {f.file ? <span className="mono">{f.file}{f.line ? `:${f.line}` : ""} </span> : null}
+      {f.problem}
+      {suggested ? <div className="hint">Suggested: {f.suggestedFix}</div> : null}
     </div>
   );
 }
@@ -377,47 +544,56 @@ function EscalationCard({ detail, onNavigate, after }: { detail: RunDetail; onNa
   const { busy, error, run } = useAction();
   const blocking = (detail.findings ?? []).filter((f) => f.severity === "blocking" || f.severity === "major");
   return (
-    <div className="card decision warn">
-      <h2>🟠 Escalated: a human decision is needed</h2>
-      <p style={{ marginTop: 0 }}>{detail.error}</p>
-      {blocking.length ? (
-        <>
-          <h3>Open findings</h3>
-          {blocking.map((f, i) => (
-            <div key={i} className={`finding ${f.severity}`}>
-              <b>[{f.severity}/{f.concern}]</b> {f.file ? <span className="mono">{f.file}{f.line ? `:${f.line}` : ""} </span> : null}
-              {f.problem}
-              <div className="hint">Suggested: {f.suggestedFix}</div>
+    <Card tone="warning" attention>
+      <CardHeader>
+        <CardTitle icon={<WarningIcon weight="duotone" />}>Escalated: a human decision is needed</CardTitle>
+        {detail.error ? <CardDescription>{detail.error}</CardDescription> : null}
+      </CardHeader>
+      <CardContent>
+        <div className="stack">
+          {blocking.length ? (
+            <div>
+              <h4 className="section-label">Open findings</h4>
+              {blocking.map((f, i) => <FindingRow key={i} f={f} suggested />)}
             </div>
-          ))}
-        </>
-      ) : null}
-      {error ? <div className="error">{error}</div> : null}
-      {detail.actions.accept ? (
-        <div className="row" style={{ margin: "12px 0" }}>
-          <button className="btn primary" disabled={busy} onClick={() => void run(() => after(api.accept(detail.runId)))}>Accept the change as-is</button>
-          <span className="hint">The findings stay recorded in the commit message. You still review and approve the commits next.</span>
+          ) : null}
+          {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+          {detail.actions.accept ? (
+            <div className="row">
+              <Button loading={busy} onClick={() => void run(() => after(api.accept(detail.runId)))}>Accept the change as-is</Button>
+              <span className="hint">The findings stay recorded in the commit message. You still review and approve the commits next.</span>
+            </div>
+          ) : null}
+          <RetryForm detail={detail} onNavigate={onNavigate} />
         </div>
-      ) : null}
-      <RetryForm detail={detail} onNavigate={onNavigate} />
-    </div>
+      </CardContent>
+    </Card>
   );
 }
 
-function RetryCard({ detail, onNavigate, tone }: { detail: RunDetail; onNavigate: Navigate; tone: string }) {
+function RetryCard({ detail, onNavigate, neutral }: { detail: RunDetail; onNavigate: Navigate; neutral: boolean }) {
   const titles: Record<string, string> = {
-    failed: "❌ The run failed",
-    validation_failed: "❌ Checks kept failing",
-    no_changes: "⚪ No changes were made",
-    cancelled: "⏹ Cancelled",
-    blocked_by_hygiene: "⛔ Blocked: the change looked like it contained a secret",
+    failed: "The run failed",
+    validation_failed: "Checks kept failing",
+    no_changes: "No changes were made",
+    cancelled: "Cancelled",
+    blocked_by_hygiene: "Blocked: the change looked like it contained a secret",
+  };
+  const icons: Record<string, React.ReactNode> = {
+    no_changes: <MinusCircleIcon weight="duotone" />,
+    cancelled: <StopCircleIcon weight="duotone" />,
+    blocked_by_hygiene: <ProhibitIcon weight="duotone" />,
   };
   return (
-    <div className={`card decision ${tone}`}>
-      <h2>{titles[detail.status] ?? detail.status}</h2>
-      {detail.error ? <p style={{ marginTop: 0 }}>{detail.error}</p> : null}
-      <RetryForm detail={detail} onNavigate={onNavigate} />
-    </div>
+    <Card tone={neutral ? "info" : "destructive"} attention={!neutral}>
+      <CardHeader>
+        <CardTitle icon={icons[detail.status] ?? <XCircleIcon weight="duotone" />}>{titles[detail.status] ?? detail.status}</CardTitle>
+        {detail.error ? <CardDescription>{detail.error}</CardDescription> : null}
+      </CardHeader>
+      <CardContent>
+        <RetryForm detail={detail} onNavigate={onNavigate} />
+      </CardContent>
+    </Card>
   );
 }
 
@@ -425,15 +601,17 @@ function RetryForm({ detail, onNavigate }: { detail: RunDetail; onNavigate: Navi
   const [guidance, setGuidance] = useState("");
   const { busy, error, run } = useAction();
   return (
-    <div className="spaced">
-      <label className="field">
-        Retry with guidance
-        <textarea value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="e.g. The limit lives in orderService.placeOrder; check quantities before reserving stock." />
-      </label>
-      {error ? <div className="error">{error}</div> : null}
-      <button className="btn" disabled={busy || !guidance.trim()} onClick={() => void run(async () => onNavigate((await api.retry(detail.runId, guidance)).runId))}>
-        Start a new run with this guidance
-      </button>
+    <div className="stack">
+      <Field>
+        <FieldLabel htmlFor={`retry-${detail.runId}`}>Retry with guidance</FieldLabel>
+        <Textarea id={`retry-${detail.runId}`} value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="e.g. The limit lives in orderService.placeOrder; check quantities before reserving stock." />
+      </Field>
+      {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+      <div>
+        <Button variant="secondary" loading={busy} disabled={!guidance.trim()} onClick={() => void run(async () => onNavigate((await api.retry(detail.runId, guidance)).runId))}>
+          Start a new run with this guidance
+        </Button>
+      </div>
     </div>
   );
 }
@@ -446,38 +624,55 @@ function CommitsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<
   const dirty = drafts.some((d, i) => d.subject !== plan.commits[i]?.subject || d.body !== plan.commits[i]?.body);
   const save = () => api.editCommits(detail.runId, drafts);
   return (
-    <div className="card decision info">
-      <h2>📝 Review the commits, then approve</h2>
-      <p className="muted" style={{ marginTop: 0 }}>
-        Checks pass and review is complete. Nothing is committed until you approve; nothing is pushed until you confirm the push.
-        {detail.escalation?.acceptedBy ? ` Escalation accepted by ${detail.escalation.acceptedBy}.` : ""}
-      </p>
-      <BaselineWarning detail={detail} />
-      {plan.commits.map((c, i) => (
-        <div className="commit" key={c.id}>
-          <div className="row">
-            <b>{c.id}</b>
-            <span className="hint">units {c.unitIds.join(", ")} · +{c.insertions}/-{c.deletions}</span>
-            <span className="grow" />
-            {i < plan.commits.length - 1 ? (
-              <button className="btn" disabled={busy} title="Combine this commit with the next one" onClick={() => void run(async () => { if (dirty) await save(); await after(api.mergeCommit(detail.runId, c.id)); })}>
-                Merge into next
-              </button>
-            ) : null}
-          </div>
-          <input type="text" value={drafts[i]?.subject ?? ""} aria-label={`${c.id} subject`} onChange={(e) => setDrafts(drafts.map((d, k) => (k === i ? { ...d, subject: e.target.value } : d)))} />
-          <textarea value={drafts[i]?.body ?? ""} aria-label={`${c.id} body`} onChange={(e) => setDrafts(drafts.map((d, k) => (k === i ? { ...d, body: e.target.value } : d)))} />
-          <div className="files">{c.files.join("  ·  ")}</div>
+    <Card tone="info" attention>
+      <CardHeader>
+        <CardTitle icon={<GitCommitIcon weight="duotone" />}>Review the commits, then approve</CardTitle>
+        <CardDescription>
+          Checks pass and review is complete. Nothing is committed until you approve; nothing is pushed until you confirm the push.
+          {detail.escalation?.acceptedBy ? ` Escalation accepted by ${detail.escalation.acceptedBy}.` : ""}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="stack">
+          <BaselineWarning detail={detail} />
+          {plan.commits.map((c, i) => (
+            <Card variant="outline" size="sm" key={c.id}>
+              <CardContent>
+                <div className="stack">
+                  <div className="row">
+                    <b>{c.id}</b>
+                    <span className="hint">units {c.unitIds.join(", ")} · +{c.insertions}/-{c.deletions}</span>
+                    <span className="grow" />
+                    {i < plan.commits.length - 1 ? (
+                      <Tooltip>
+                        <TooltipTrigger merge>
+                          <Button variant="secondary" size="small" disabled={busy} onClick={() => void run(async () => { if (dirty) await save(); await after(api.mergeCommit(detail.runId, c.id)); })}>
+                            Merge into next
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Combine this commit with the next one</TooltipContent>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                  <Input value={drafts[i]?.subject ?? ""} aria-label={`${c.id} subject`} onChange={(e) => setDrafts(drafts.map((d, k) => (k === i ? { ...d, subject: e.target.value } : d)))} />
+                  <Textarea value={drafts[i]?.body ?? ""} aria-label={`${c.id} body`} onChange={(e) => setDrafts(drafts.map((d, k) => (k === i ? { ...d, body: e.target.value } : d)))} />
+                  <div className="files">{c.files.join("  ·  ")}</div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+          {error ? <ErrorAlert>{error}</ErrorAlert> : null}
         </div>
-      ))}
-      {error ? <div className="error">{error}</div> : null}
-      <div className="row">
-        <button className="btn" disabled={busy || !dirty} onClick={() => void run(() => after(save()))}>Save messages</button>
-        <button className="btn primary" disabled={busy || drafts.some((d) => !d.subject.trim())} onClick={() => void run(async () => { if (dirty) await save(); await after(api.approve(detail.runId)); })}>
-          Approve &amp; create {plan.commits.length} commit{plan.commits.length === 1 ? "" : "s"}
-        </button>
-      </div>
-    </div>
+      </CardContent>
+      <CardFooter>
+        <div className="row">
+          <Button variant="secondary" disabled={busy || !dirty} onClick={() => void run(() => after(save()))}>Save messages</Button>
+          <Button loading={busy} disabled={drafts.some((d) => !d.subject.trim())} onClick={() => void run(async () => { if (dirty) await save(); await after(api.approve(detail.runId)); })}>
+            Approve &amp; create {plan.commits.length} commit{plan.commits.length === 1 ? "" : "s"}
+          </Button>
+        </div>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -485,26 +680,29 @@ function CommitsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<
 function BaselineWarning({ detail }: { detail: RunDetail }) {
   if (!detail.baselineFailures?.length) return null;
   return (
-    <div className="error" style={{ marginBottom: 12 }}>
-      <b>Not fully validated:</b> {detail.baselineFailures.join(", ")} already failed before any change, so a regression there would go unnoticed.
-      Check the run's <span className="mono">logs/baseline-*.log</span> (often missing dependencies or services such as a database), and review the change carefully.
-    </div>
+    <Alert variant="destructive">
+      <AlertTitle>Not fully validated</AlertTitle>
+      <AlertDescription>
+        {detail.baselineFailures.join(", ")} already failed before any change, so a regression there would go unnoticed.
+        Check the run's <span className="mono">logs/baseline-*.log</span> (often missing dependencies or services such as a database), and review the change carefully.
+      </AlertDescription>
+    </Alert>
   );
 }
 
 function CommitList({ detail }: { detail: RunDetail }) {
   if (!detail.commits?.length) return null;
   return (
-    <table className="list" style={{ marginTop: 10 }}>
-      <tbody>
+    <Table density="compact">
+      <TableBody>
         {detail.commits.map((c) => (
-          <tr key={c.sha}>
-            <td className="mono" style={{ width: 90 }}>{c.sha.slice(0, 8)}</td>
-            <td>{c.subject}</td>
-          </tr>
+          <TableRow key={c.sha}>
+            <TableCell width={90}><span className="mono">{c.sha.slice(0, 8)}</span></TableCell>
+            <TableCell wrap>{c.subject}</TableCell>
+          </TableRow>
         ))}
-      </tbody>
-    </table>
+      </TableBody>
+    </Table>
   );
 }
 
@@ -512,25 +710,31 @@ function PushCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unk
   const [typed, setTyped] = useState("");
   const { busy, error, run } = useAction();
   return (
-    <div className="card decision ok">
-      <h2>✅ Committed. Push when ready</h2>
-      <BaselineWarning detail={detail} />
-      <CommitList detail={detail} />
-      <p>
-        This pushes <b className="mono">{detail.branch}</b> to <span className="mono">{detail.remoteUrl}</span>. Only that branch is pushed, never with
-        force, and your default branch is never touched.
-      </p>
-      <label className="field">
-        Type the branch name to confirm
-        <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={detail.branch} spellCheck={false} />
-      </label>
-      {error ? <div className="error" style={{ marginTop: 8 }}>{error}</div> : null}
-      <div className="row" style={{ marginTop: 10 }}>
-        <button className="btn primary" disabled={busy || typed !== detail.branch} onClick={() => void run(() => after(api.push(detail.runId, typed)))}>
+    <Card tone="success" attention>
+      <CardHeader>
+        <CardTitle icon={<CheckCircleIcon weight="duotone" />}>Committed. Push when ready</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="stack">
+          <BaselineWarning detail={detail} />
+          <CommitList detail={detail} />
+          <p>
+            This pushes <b className="mono">{detail.branch}</b> to <span className="mono">{detail.remoteUrl}</span>. Only that branch is pushed, never with
+            force, and your default branch is never touched.
+          </p>
+          <Field>
+            <FieldLabel htmlFor={`push-${detail.runId}`}>Type the branch name to confirm</FieldLabel>
+            <Input id={`push-${detail.runId}`} mono value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={detail.branch} spellCheck={false} />
+          </Field>
+          {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+        </div>
+      </CardContent>
+      <CardFooter>
+        <Button loading={busy} disabled={typed !== detail.branch} onClick={() => void run(() => after(api.push(detail.runId, typed)))}>
           Push branch
-        </button>
-      </div>
-    </div>
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -538,36 +742,41 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
   const [draft, setDraft] = useState(false);
   const { busy, error, run } = useAction();
   return (
-    <div className="card decision ok">
-      <h2>🚀 Pushed</h2>
-      <p style={{ margin: 0 }}>
-        <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
-        {detail.pushedAt ? ` at ${new Date(detail.pushedAt).toLocaleString()}` : ""}.
-      </p>
-      <CommitList detail={detail} />
-      {detail.pullRequest ? (
-        <p>
-          Pull request{" "}
-          <a href={detail.pullRequest.url} target="_blank" rel="noreferrer">#{detail.pullRequest.number}</a>
-          {detail.pullRequest.draft ? " (draft)" : ""} is open.
-        </p>
-      ) : detail.actions.pullRequest ? (
-        <>
-          <p className="hint">Open a pull request for this branch against {detail.baseBranch ? <span className="mono">{detail.baseBranch}</span> : "the default branch"}. Its description lists the requirements, commits, checks, review notes and assumptions.</p>
-          {error ? <div className="error" style={{ marginBottom: 8 }}>{error}</div> : null}
-          <div className="row">
-            <button className="btn primary" disabled={busy} onClick={() => void run(() => after(api.pullRequest(detail.runId, draft)))}>
-              {busy ? "Opening…" : "Open pull request"}
-            </button>
-            <label className="row hint" style={{ gap: 6 }}>
-              <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> as draft
-            </label>
-          </div>
-        </>
-      ) : (
-        <p className="hint">Open a pull request from it in your Git host.</p>
-      )}
-    </div>
+    <Card tone="success">
+      <CardHeader>
+        <CardTitle icon={<RocketLaunchIcon weight="duotone" />}>Pushed</CardTitle>
+        <CardDescription>
+          <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
+          {detail.pushedAt ? ` at ${new Date(detail.pushedAt).toLocaleString()}` : ""}.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="stack">
+          <CommitList detail={detail} />
+          {detail.pullRequest ? (
+            <p>
+              Pull request{" "}
+              <a href={detail.pullRequest.url} target="_blank" rel="noreferrer">#{detail.pullRequest.number}</a>
+              {detail.pullRequest.draft ? " (draft)" : ""} is open.
+            </p>
+          ) : detail.actions.pullRequest ? (
+            <>
+              <p className="hint">Open a pull request for this branch against {detail.baseBranch ? <span className="mono">{detail.baseBranch}</span> : "the default branch"}. Its description lists the requirements, commits, checks, review notes and assumptions.</p>
+              {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+              <div className="row">
+                <Button loading={busy} onClick={() => void run(() => after(api.pullRequest(detail.runId, draft)))}>Open pull request</Button>
+                <span className="check-row">
+                  <Checkbox id={`draft-${detail.runId}`} checked={draft} onCheckedChange={(v) => setDraft(v === true)} />
+                  <Label htmlFor={`draft-${detail.runId}`}>as draft</Label>
+                </span>
+              </div>
+            </>
+          ) : (
+            <p className="hint">Open a pull request from it in your Git host.</p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -601,67 +810,91 @@ function Details({ detail, events, phase, onClearPhase, after }: { detail: RunDe
     instructions: detail.changes?.length ? undefined : detail.actions.change ? "No instructions sent yet. Use the box below." : "No instructions were sent to this run.",
     status: reports.length ? undefined : detail.running ? "The first status report arrives a few minutes into the run." : "This run has no status reports.",
   };
-  const tabs = [
-    ["activity", "Activity"],
-    ["plan", "Brief & plan"],
-    ["review", `Review${detail.findings?.length ? ` (${detail.findings.length})` : ""}`],
-    ["changes", "Changes"],
-    ["questions", `Questions${detail.askedQuestions?.length ? ` (${detail.askedQuestions.length})` : ""}`],
-    ["instructions", `Instructions${detail.changes?.length ? ` (${detail.changes.length})` : ""}`],
-  ] as const;
   const openQuestions = detail.actions.answerQuestions ? (detail.askedQuestions ?? []).filter((q) => q.status === "open").length : 0;
-  const tabProps = (id: string, title?: string) => {
-    const reason = empty[id];
-    return {
-      className: `tab ${id === "status" ? "status-tab" : ""} ${tab === id ? "active" : ""} ${reason ? "empty" : ""}`,
-      "aria-disabled": !!reason,
-      title: reason ?? title,
-      onClick: () => {
-        if (!reason) setTab(id);
-      },
-    };
-  };
-  return (
-    <div className="card">
-      <div className="tabs">
-        {tabs.map(([id, label]) => (
-          <button key={id} {...tabProps(id)}>
-            {label}
-            {id === "questions" && openQuestions ? <span className="pill warn" style={{ marginLeft: 6 }} title="Open questions: the run is going with the recommended option">{openQuestions} open</span> : null}
-          </button>
-        ))}
-        <span className="grow" />
-        <button {...tabProps("status", latest ? `Latest status report: ${timeOf(latest.at)}` : undefined)}>
-          📋 Status{latest ? <span className="pill">{timeOf(latest.at)}</span> : null}
-        </button>
-      </div>
-      {tab === "activity" ? (
+  const tabs: { id: string; label: React.ReactNode; count?: number | undefined; title?: string | undefined }[] = [
+    { id: "activity", label: "Activity" },
+    { id: "plan", label: "Brief & plan" },
+    { id: "review", label: "Review", count: detail.findings?.length || undefined },
+    { id: "changes", label: "Changes" },
+    {
+      id: "questions",
+      label: (
         <>
-          {phase ? (
-            <div className="row hint" style={{ marginBottom: 8 }}>
-              <span className="grow">
-                Showing only <b>{stageLabel(phase)}</b>, in detail: agent messages, cut-off replies, failed tool calls, and each check's output.
-              </span>
-              <button type="button" className="btn" onClick={onClearPhase}>Show all phases</button>
-            </div>
-          ) : (
-            <label className="row hint" style={{ marginBottom: 8 }}>
-              <input type="checkbox" checked={tools} onChange={(e) => setTools(e.target.checked)} /> show every agent tool call
-              <span className="grow" />
-              <span>Click a phase above to see only its logs.</span>
-            </label>
-          )}
-          <ActivityLog events={events} showTools={tools} phase={phase} runId={detail.runId} />
+          Questions{openQuestions ? <span className="badge-gap"><Badge variant="warning">{openQuestions} open</Badge></span> : null}
         </>
-      ) : null}
-      {tab === "status" ? <StatusTab reports={reports} running={detail.running} /> : null}
-      {tab === "plan" ? <PlanTab detail={detail} /> : null}
-      {tab === "review" ? <ReviewTab detail={detail} /> : null}
-      {tab === "changes" ? (diff === undefined ? <div className="muted">Loading…</div> : <DiffView text={diff} />) : null}
-      {tab === "questions" ? <QuestionsTab detail={detail} after={after} /> : null}
-      {tab === "instructions" ? <InstructionsTab detail={detail} /> : null}
-      <InstructionsComposer detail={detail} after={after} />
-    </div>
+      ),
+      count: detail.askedQuestions?.length || undefined,
+    },
+    { id: "instructions", label: "Instructions", count: detail.changes?.length || undefined },
+    {
+      id: "status",
+      label: (
+        <span className="status-tab">
+          <ClipboardTextIcon weight="duotone" /> Status{latest ? <Badge variant="secondary">{timeOf(latest.at)}</Badge> : null}
+        </span>
+      ),
+      title: latest ? `Latest status report: ${timeOf(latest.at)}` : undefined,
+    },
+  ];
+  return (
+    <Card>
+      <CardContent>
+        <Tabs value={tab} onValueChange={(v) => { if (!empty[v]) setTab(v); }}>
+          <TabsList variant="line">
+            {tabs.map((t) => {
+              const reason = empty[t.id];
+              const trigger = (
+                <TabsTrigger value={t.id} count={t.count} disabled={!!reason}>
+                  {t.label}
+                </TabsTrigger>
+              );
+              const tip = reason ?? t.title;
+              return tip ? (
+                <Tooltip key={t.id}>
+                  <TooltipTrigger merge>
+                    <span className="tab-tip">{trigger}</span>
+                  </TooltipTrigger>
+                  <TooltipContent>{tip}</TooltipContent>
+                </Tooltip>
+              ) : (
+                <span key={t.id} className="tab-tip">{trigger}</span>
+              );
+            })}
+          </TabsList>
+        </Tabs>
+        <div className="tab-body">
+          {tab === "activity" ? (
+            <>
+              {phase ? (
+                <div className="row hint log-bar">
+                  <span className="grow">
+                    Showing only <b>{stageLabel(phase)}</b>, in detail: agent messages, cut-off replies, failed tool calls, and each check's output.
+                  </span>
+                  <Button variant="secondary" size="small" onClick={onClearPhase}>Show all phases</Button>
+                </div>
+              ) : (
+                <div className="row hint log-bar">
+                  <span className="check-row">
+                    <Checkbox id={`tools-${detail.runId}`} checked={tools} onCheckedChange={(v) => setTools(v === true)} />
+                    <Label htmlFor={`tools-${detail.runId}`}>show every agent tool call</Label>
+                  </span>
+                  <span className="grow" />
+                  <span>Click a phase above to see only its logs.</span>
+                </div>
+              )}
+              <ActivityLog events={events} showTools={tools} phase={phase} runId={detail.runId} />
+            </>
+          ) : null}
+          {tab === "status" ? <StatusTab reports={reports} running={detail.running} /> : null}
+          {tab === "plan" ? <PlanTab detail={detail} /> : null}
+          {tab === "review" ? <ReviewTab detail={detail} /> : null}
+          {tab === "changes" ? (diff === undefined ? <PageState state="loading" compact /> : <DiffView text={diff} />) : null}
+          {tab === "questions" ? <QuestionsTab detail={detail} after={after} /> : null}
+          {tab === "instructions" ? <InstructionsTab detail={detail} /> : null}
+          <InstructionsComposer detail={detail} after={after} />
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -684,17 +917,31 @@ function StatusTab({ reports, running }: { reports: Report[]; running: boolean }
   }
   const [latest, ...older] = [...reports].reverse();
   return (
-    <div>
-      <div className="row hint" style={{ marginBottom: 8 }}>
+    <div className="stack">
+      <div className="row hint">
         <span className="grow">{latest!.final ? "Final report" : "Latest report"} · {new Date(latest!.at).toLocaleString()}</span>
-        <button className="btn" onClick={() => void navigator.clipboard?.writeText(latest!.text)}>Copy</button>
+        <Button
+          variant="secondary"
+          size="small"
+          onClick={() => {
+            void navigator.clipboard?.writeText(latest!.text).then(() => toast.success("Report copied"));
+          }}
+        >
+          Copy
+        </Button>
       </div>
-      <pre className="status-report">{latest!.text}</pre>
+      <CodeBlock>{latest!.text}</CodeBlock>
       {older.length ? (
-        <details style={{ marginTop: 12 }}>
-          <summary className="hint">Earlier reports ({older.length})</summary>
-          {older.map((r) => <pre key={r.at} className="status-report older">{r.text}</pre>)}
-        </details>
+        <Accordion type="single" collapsible>
+          <AccordionItem value="older">
+            <AccordionTrigger>Earlier reports ({older.length})</AccordionTrigger>
+            <AccordionContent>
+              <div className="stack">
+                {older.map((r) => <CodeBlock key={r.at}>{r.text}</CodeBlock>)}
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       ) : null}
     </div>
   );
@@ -704,66 +951,92 @@ function PlanTab({ detail }: { detail: RunDetail }) {
   const b = detail.brief;
   if (!b) return <div className="muted">The task brief appears after triage.</div>;
   return (
-    <div className="accordion">
-      <Section title="Task" open>
-        <div style={{ whiteSpace: "pre-wrap" }}>{detail.task}</div>
-      </Section>
-      <Section title="Requirements" open>
-        <ul className="bullets">
-          {b.requirements.map((r) => (
-            <li key={r.id}><span className="mono hint">{r.id}</span> {r.text} <span className="hint">· {r.source}</span></li>
-          ))}
-        </ul>
-      </Section>
-      {b.assumptions.length ? (
-        <Section title="Assumptions">
+    <Accordion type="multiple" defaultValue={["task", "requirements"]}>
+      <AccordionItem value="task">
+        <AccordionTrigger>Task</AccordionTrigger>
+        <AccordionContent>
+          <div className="pre-wrap">{detail.task}</div>
+        </AccordionContent>
+      </AccordionItem>
+      <AccordionItem value="requirements">
+        <AccordionTrigger>Requirements</AccordionTrigger>
+        <AccordionContent>
           <ul className="bullets">
-            {b.assumptions.map((a) => (
-              <li key={a.id}><span className="mono hint">{a.id}</span> {a.text} <span className={`pill ${a.impact === "high" ? "warn" : ""}`}>{a.impact} impact</span></li>
+            {b.requirements.map((r) => (
+              <li key={r.id}><span className="mono hint">{r.id}</span> {r.text} <span className="hint">· {r.source}</span></li>
             ))}
           </ul>
-        </Section>
+        </AccordionContent>
+      </AccordionItem>
+      {b.assumptions.length ? (
+        <AccordionItem value="assumptions">
+          <AccordionTrigger>Assumptions</AccordionTrigger>
+          <AccordionContent>
+            <ul className="bullets">
+              {b.assumptions.map((a) => (
+                <li key={a.id}>
+                  <span className="mono hint">{a.id}</span> {a.text} <Badge variant={a.impact === "high" ? "warning" : "secondary"}>{a.impact} impact</Badge>
+                </li>
+              ))}
+            </ul>
+          </AccordionContent>
+        </AccordionItem>
       ) : null}
       {detail.plan ? (
-        <Section title="Plan">
-          <h4>Approach</h4>
-          <p className="approach">{detail.plan.approach}</p>
-          <h4>Units</h4>
-          <table className="list">
-            <thead><tr><th>Unit</th><th>What</th><th>Files</th><th>Result</th></tr></thead>
-            <tbody>
-              {detail.plan.units.map((u) => {
-                const o = detail.units?.find((x) => x.unitId === u.id);
-                return (
-                  <tr key={u.id}>
-                    <td className="mono">{u.id}</td>
-                    <td><b>{u.title}</b><div className="hint">{u.intent}</div></td>
-                    <td className="mono" style={{ fontSize: 12 }}>{[...u.targetFiles, ...u.newFiles].join(", ")}</td>
-                    <td>{o ? <span className={`pill ${o.status === "done" ? "ok" : o.status === "failed" ? "bad" : ""}`}>{o.status} · {o.attempts} attempt{o.attempts === 1 ? "" : "s"}</span> : <span className="hint">pending</span>}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Section>
+        <AccordionItem value="plan">
+          <AccordionTrigger>Plan</AccordionTrigger>
+          <AccordionContent>
+            <h4 className="section-label">Approach</h4>
+            <p className="approach">{detail.plan.approach}</p>
+            <h4 className="section-label">Units</h4>
+            <Table density="compact">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Unit</TableHead>
+                  <TableHead>What</TableHead>
+                  <TableHead>Files</TableHead>
+                  <TableHead>Result</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {detail.plan.units.map((u) => {
+                  const o = detail.units?.find((x) => x.unitId === u.id);
+                  return (
+                    <TableRow key={u.id} verticalAlign="top">
+                      <TableCell><span className="mono">{u.id}</span></TableCell>
+                      <TableCell wrap><b>{u.title}</b><div className="hint">{u.intent}</div></TableCell>
+                      <TableCell wrap><span className="mono small">{[...u.targetFiles, ...u.newFiles].join(", ")}</span></TableCell>
+                      <TableCell>
+                        {o ? (
+                          <Badge variant={o.status === "done" ? "success" : o.status === "failed" ? "destructive" : "secondary"}>
+                            {o.status} · {o.attempts} attempt{o.attempts === 1 ? "" : "s"}
+                          </Badge>
+                        ) : <span className="hint">pending</span>}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </AccordionContent>
+        </AccordionItem>
       ) : null}
       {detail.checks?.length ? (
-        <Section title="Checks">
-          <h4>Compared with the baseline</h4>
-          <div className="row">{detail.checks.map((c) => <span key={c.kind} className={`pill ${c.verdict === "ok" || c.verdict === "fixed" ? "ok" : c.verdict === "still_failing" ? "warn" : "bad"}`}>{c.kind}: {c.verdict.replace("_", " ")}</span>)}</div>
-        </Section>
+        <AccordionItem value="checks">
+          <AccordionTrigger>Checks</AccordionTrigger>
+          <AccordionContent>
+            <h4 className="section-label">Compared with the baseline</h4>
+            <div className="row">
+              {detail.checks.map((c) => (
+                <Badge key={c.kind} variant={c.verdict === "ok" || c.verdict === "fixed" ? "success" : c.verdict === "still_failing" ? "warning" : "destructive"}>
+                  {c.kind}: {c.verdict.replace("_", " ")}
+                </Badge>
+              ))}
+            </div>
+          </AccordionContent>
+        </AccordionItem>
       ) : null}
-    </div>
-  );
-}
-
-/** One collapsible part of the Brief & plan tab: a short heading, details below when expanded. */
-function Section({ title, open, children }: { title: string; open?: boolean; children: React.ReactNode }) {
-  return (
-    <details className="acc-section" open={open}>
-      <summary>{title}</summary>
-      <div className="acc-body">{children}</div>
-    </details>
+    </Accordion>
   );
 }
 
@@ -772,14 +1045,10 @@ function ReviewTab({ detail }: { detail: RunDetail }) {
   const r = detail.review;
   return (
     <div>
-      <p style={{ marginTop: 0 }}>
+      <p>
         {r.rounds} review round{r.rounds === 1 ? "" : "s"} · {r.resolved} finding{r.resolved === 1 ? "" : "s"} fixed · {r.remaining.length} open · {r.notes.length} minor
       </p>
-      {[...r.remaining, ...r.notes].map((f, i) => (
-        <div key={i} className={`finding ${f.severity}`}>
-          <b>[{f.severity}/{f.concern}]</b> {f.file ? <span className="mono">{f.file}{f.line ? `:${f.line}` : ""} </span> : null}{f.problem}
-        </div>
-      ))}
+      {[...r.remaining, ...r.notes].map((f, i) => <FindingRow key={i} f={f} />)}
       {!r.remaining.length && !r.notes.length ? <div className="muted">Reviewers found no problems.</div> : null}
     </div>
   );

@@ -1,31 +1,86 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Alert,
+  AlertDescription,
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+} from "@coditas-ai/sunset-ui";
 import { api, type StreamEvent } from "./api.ts";
 
 // ── Status ──────────────────────────────────────────────────────────────────
 
-const STATUS: Record<string, { label: string; tone: string }> = {
-  running: { label: "Running", tone: "running" },
-  needs_input: { label: "Needs input", tone: "warn" },
-  escalated: { label: "Escalated", tone: "warn" },
-  awaiting_approval: { label: "Awaiting approval", tone: "accent" },
-  committed: { label: "Committed", tone: "ok" },
-  pushed: { label: "Pushed", tone: "ok" },
-  validation_failed: { label: "Checks failing", tone: "bad" },
-  no_changes: { label: "No changes", tone: "" },
-  blocked_by_hygiene: { label: "Blocked", tone: "bad" },
-  cancelled: { label: "Cancelled", tone: "" },
-  failed: { label: "Failed", tone: "bad" },
+type Tone = "info" | "warning" | "violet" | "success" | "destructive" | "secondary";
+
+const STATUS: Record<string, { label: string; tone: Tone }> = {
+  running: { label: "Running", tone: "info" },
+  needs_input: { label: "Needs input", tone: "warning" },
+  escalated: { label: "Escalated", tone: "warning" },
+  awaiting_approval: { label: "Awaiting approval", tone: "violet" },
+  committed: { label: "Committed", tone: "success" },
+  pushed: { label: "Pushed", tone: "success" },
+  validation_failed: { label: "Checks failing", tone: "destructive" },
+  no_changes: { label: "No changes", tone: "secondary" },
+  blocked_by_hygiene: { label: "Blocked", tone: "destructive" },
+  cancelled: { label: "Cancelled", tone: "secondary" },
+  failed: { label: "Failed", tone: "destructive" },
 };
 
 export function StatusPill({ status, stage }: { status: string; stage?: string | undefined }) {
-  const s = STATUS[status] ?? { label: status, tone: "" };
+  const s = STATUS[status] ?? { label: status, tone: "secondary" as const };
   return (
-    <span className={`pill ${s.tone}`}>
-      <span className="dot" />
+    <Badge variant={s.tone} dot={status === "running"}>
       {s.label}
       {status === "running" && stage ? ` · ${STAGES.find((x) => x.id === stage)?.label ?? stage}` : ""}
-    </span>
+    </Badge>
   );
+}
+
+// ── Shared bits ─────────────────────────────────────────────────────────────
+
+/** An error message in the page. */
+export function ErrorAlert({ children }: { children: ReactNode }) {
+  return (
+    <Alert variant="destructive">
+      <AlertDescription>{children}</AlertDescription>
+    </Alert>
+  );
+}
+
+type ConfirmOptions = { title: string; description: string; action: string; destructive?: boolean };
+
+/** A confirmation dialog in place of window.confirm: `await confirm({...})` resolves true when confirmed. */
+export function useConfirm(): [(o: ConfirmOptions) => Promise<boolean>, ReactNode] {
+  const [pending, setPending] = useState<ConfirmOptions & { resolve: (ok: boolean) => void }>();
+  const confirm = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => setPending({ ...o, resolve })), []);
+  const close = (ok: boolean) => {
+    pending?.resolve(ok);
+    setPending(undefined);
+  };
+  const dialog = (
+    <AlertDialog open={!!pending} onOpenChange={(open) => { if (!open) close(false); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{pending?.title}</AlertDialogTitle>
+          <AlertDialogDescription>{pending?.description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant={pending?.destructive ? "destructive" : "default"} onClick={() => close(true)}>
+            {pending?.action}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+  return [confirm, dialog];
 }
 
 // ── Timeline ────────────────────────────────────────────────────────────────
@@ -253,9 +308,11 @@ export function ActivityLog({ events, showTools, phase, runId }: { events: Strea
             <span className="t">{new Date(e.at).toLocaleTimeString()}</span>
             {d!.text}
             {expandable ? (
-              <button type="button" className="linkish" onClick={() => toggle(i)}>
-                {open.has(i) ? "hide" : d!.log ? "output" : "more"}
-              </button>
+              <span className="log-toggle">
+                <Button variant="link" size="xsmall" onClick={() => toggle(i)}>
+                  {open.has(i) ? "hide" : d!.log ? "output" : "more"}
+                </Button>
+              </span>
             ) : null}
             {expandable && open.has(i) ? d!.log && runId ? <LogOutput runId={runId} name={d!.log} /> : <pre className="log-body">{d!.body}</pre> : null}
           </div>
@@ -302,7 +359,7 @@ export function DiffView({ text }: { text: string }) {
           <div className="diff-file">
             <span>{f.path}</span>
             <span>
-              <span style={{ color: "var(--ok)" }}>+{f.add}</span> <span style={{ color: "var(--bad)" }}>-{f.del}</span>
+              <span className="diff-add">+{f.add}</span> <span className="diff-del">-{f.del}</span>
             </span>
           </div>
           <pre>

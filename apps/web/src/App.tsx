@@ -1,6 +1,62 @@
 import { useCallback, useEffect, useState } from "react";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbPage,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Sidebar,
+  SidebarBrand,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarNav,
+  SidebarProvider,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+  TopBar,
+} from "@coditas-ai/sunset-ui";
+import { ChartBarIcon, FactoryIcon, PlugsConnectedIcon, PlusIcon } from "@phosphor-icons/react";
 import { api, TOKEN, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
-import { StatusPill, timeAgo } from "./components.tsx";
+import { ErrorAlert, StatusPill, timeAgo, useConfirm } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
 import { Metrics } from "./Metrics.tsx";
 import { McpPage, McpSummary } from "./Mcp.tsx";
@@ -26,6 +82,7 @@ export function App() {
   const [info, setInfo] = useState<ServerInfo>();
   const [error, setError] = useState<string>();
   const [sweeping, setSweeping] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
 
   const loadRuns = useCallback(async () => {
     try {
@@ -49,9 +106,11 @@ export function App() {
   const openRun = useCallback((id: string) => go(`/runs/${id}`), [go]);
   const finished = runs.filter((r) => FINISHED.has(r.status));
   const list = view === "runs" ? runs : archived;
+  const plural = (n: number) => (n === 1 ? "" : "s");
 
   const archiveFinished = async () => {
-    if (!window.confirm(`Archive ${finished.length} finished run${finished.length === 1 ? "" : "s"}? Runs waiting for you are kept. Nothing is deleted.`)) return;
+    const n = finished.length;
+    if (!(await confirm({ title: `Archive ${n} finished run${plural(n)}?`, description: "Runs waiting for you are kept. Nothing is deleted.", action: "Archive" }))) return;
     setSweeping(true);
     try {
       for (const r of finished) await api.archive(r.runId);
@@ -65,7 +124,7 @@ export function App() {
 
   const deleteArchived = async () => {
     const n = archived.length;
-    if (!window.confirm(`Permanently delete ${n} archived run${n === 1 ? "" : "s"}? Their workspaces, diffs and logs are removed from disk. This cannot be undone.`)) return;
+    if (!(await confirm({ title: `Permanently delete ${n} archived run${plural(n)}?`, description: "Their workspaces, diffs and logs are removed from disk. This cannot be undone.", action: "Delete", destructive: true }))) return;
     const doomed = archived;
     // Leave an open run page first, and drop the runs from the list right away.
     if (runId && doomed.some((r) => r.runId === runId)) go("/new");
@@ -74,7 +133,7 @@ export function App() {
     try {
       const results = await Promise.allSettled(doomed.map((r) => api.deleteRun(r.runId)));
       const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed.length) setError(`${failed.length} run${failed.length === 1 ? "" : "s"} could not be deleted: ${(failed[0]!.reason as Error).message}`);
+      if (failed.length) setError(`${failed.length} run${plural(failed.length)} could not be deleted: ${(failed[0]!.reason as Error).message}`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -83,82 +142,138 @@ export function App() {
     }
   };
 
+  const pageTitle = route === "/metrics" ? "Metrics" : route === "/mcp" ? "MCP servers" : runId ? "Run" : "New run";
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand"><span className="brand-mark">SF</span>Software Factory</div>
-        <span className="spacer" />
-        {info ? <span className="model">Model <b>{info.provider}/{info.model}</b></span> : null}
-      </header>
-      <aside className="sidebar">
-        <div className="sidebar-head">
-          <div className="row" style={{ gap: 8 }}>
-            <button className="btn primary" style={{ flex: 1 }} onClick={() => go("/new")}>+ New run</button>
-            <button className={`btn ${route === "/metrics" ? "active" : ""}`} onClick={() => go("/metrics")}>Metrics</button>
-            <button className={`btn ${route === "/mcp" ? "active" : ""}`} onClick={() => go("/mcp")} title="MCP servers the agents can use">MCP</button>
-          </div>
-          <div className="segmented" role="tablist" style={{ marginTop: 10 }}>
-            <button role="tab" aria-selected={view === "runs"} className={view === "runs" ? "active" : ""} onClick={() => setView("runs")}>
-              Runs <span className="count">{runs.length}</span>
-            </button>
-            <button role="tab" aria-selected={view === "archive"} className={view === "archive" ? "active" : ""} onClick={() => setView("archive")}>
-              Archive <span className="count">{archived.length}</span>
-            </button>
-          </div>
+    <SidebarProvider width="300px" enableKeyboardShortcut>
+      <Sidebar>
+        <SidebarContent>
+          <SidebarHeader>
+            <SidebarBrand name="Software Factory" logo={<FactoryIcon weight="duotone" />} href="#/new" themeToggle={false} />
+          </SidebarHeader>
+          <SidebarNav>
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton href="#/new" variant="highlighted" tooltip="New run">
+                      <PlusIcon />
+                      <span>New run</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton href="#/metrics" isActive={route === "/metrics"} tooltip="Metrics">
+                      <ChartBarIcon weight="duotone" />
+                      <span>Metrics</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton href="#/mcp" isActive={route === "/mcp"} tooltip="MCP servers the agents can use">
+                      <PlugsConnectedIcon weight="duotone" />
+                      <span>MCP</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+            <SidebarGroup>
+              <Tabs value={view} onValueChange={(v) => setView(v as "runs" | "archive")}>
+                <TabsList>
+                  <TabsTrigger value="runs" count={runs.length}>Runs</TabsTrigger>
+                  <TabsTrigger value="archive" count={archived.length}>Archive</TabsTrigger>
+                </TabsList>
+              </Tabs>
+              <div className="run-list">
+                {!TOKEN ? <ErrorAlert>No session token. Open the UI from the URL printed by <code>factory serve</code>.</ErrorAlert> : null}
+                {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+                {list.length === 0 && !error ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyDescription>
+                        {view === "runs" ? "No runs yet." : "The archive is empty. Archived runs keep all their data and can be restored, or deleted for good."}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : null}
+                {list.map((r) => (
+                  <button key={r.runId} type="button" className={`run-item ${r.runId === runId ? "active" : ""}`} onClick={() => openRun(r.runId)}>
+                    <span className="title">{r.summary ?? r.task.split("\n")[0]}</span>
+                    <span className="meta">
+                      <StatusPill status={r.status} stage={r.stage} />
+                      <span>{timeAgo(view === "archive" && r.archived ? r.archived.archivedAt : r.startedAt)}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </SidebarGroup>
+          </SidebarNav>
+          {view === "runs" && finished.length > 0 ? (
+            <SidebarFooter>
+              <Button variant="secondary" fullWidth loading={sweeping} onClick={() => void archiveFinished()}>
+                {`Archive ${finished.length} finished run${plural(finished.length)}`}
+              </Button>
+            </SidebarFooter>
+          ) : null}
+          {view === "archive" && archived.length > 0 ? (
+            <SidebarFooter>
+              <Button variant="outline-destructive" fullWidth loading={sweeping} onClick={() => void deleteArchived()}>
+                {`Delete ${archived.length} archived run${plural(archived.length)}`}
+              </Button>
+            </SidebarFooter>
+          ) : null}
+        </SidebarContent>
+      </Sidebar>
+      <SidebarInset>
+        <TopBar
+          breadcrumb={
+            <Breadcrumb>
+              <BreadcrumbList>
+                <BreadcrumbItem><BreadcrumbPage>{pageTitle}</BreadcrumbPage></BreadcrumbItem>
+              </BreadcrumbList>
+            </Breadcrumb>
+          } status={info ? <Badge variant="outline">Model {info.provider}/{info.model}</Badge> : null} />
+        <div className="content">
+          {route === "/metrics" ? (
+            <Metrics onOpen={openRun} />
+          ) : route === "/mcp" ? (
+            <McpPage />
+          ) : runId ? (
+            <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} />
+          ) : (
+            <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />
+          )}
         </div>
-        {!TOKEN ? <div className="error" style={{ margin: 10 }}>No session token. Open the UI from the URL printed by <code>factory serve</code>.</div> : null}
-        {error ? <div className="error" style={{ margin: 10 }}>{error}</div> : null}
-        {list.length === 0 && !error ? (
-          <div className="empty">{view === "runs" ? "No runs yet." : "The archive is empty. Archived runs keep all their data and can be restored, or deleted for good."}</div>
-        ) : null}
-        <ul className="run-list">
-          {list.map((r) => (
-            <li key={r.runId}>
-              <button className={`run-item ${r.runId === runId ? "active" : ""}`} onClick={() => openRun(r.runId)}>
-                <div className="title">{r.summary ?? r.task.split("\n")[0]}</div>
-                <div className="meta">
-                  <StatusPill status={r.status} stage={r.stage} />
-                  <span>{timeAgo(view === "archive" && r.archived ? r.archived.archivedAt : r.startedAt)}</span>
-                </div>
-              </button>
-            </li>
-          ))}
-        </ul>
-        {view === "runs" && finished.length > 0 ? (
-          <div className="sidebar-foot">
-            <button className="btn block" disabled={sweeping} onClick={() => void archiveFinished()}>
-              {sweeping ? "Archiving…" : `Archive ${finished.length} finished run${finished.length === 1 ? "" : "s"}`}
-            </button>
-          </div>
-        ) : null}
-        {view === "archive" && archived.length > 0 ? (
-          <div className="sidebar-foot">
-            <button className="btn block danger" disabled={sweeping} onClick={() => void deleteArchived()}>
-              {sweeping ? "Deleting…" : `Delete ${archived.length} archived run${archived.length === 1 ? "" : "s"}`}
-            </button>
-          </div>
-        ) : null}
-      </aside>
-      <main>{route === "/metrics" ? <Metrics onOpen={openRun} /> : route === "/mcp" ? <McpPage /> : runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
-    </div>
+      </SidebarInset>
+      {confirmDialog}
+    </SidebarProvider>
   );
 }
 
 /** Where the repository's install/test scripts will run, and the trust box when that is this machine. */
 function SandboxNotice({ info, remote, trusted, setTrusted }: { info: ServerInfo | undefined; remote: boolean; trusted: boolean; setTrusted: (v: boolean) => void }) {
   if (!info) return null;
-  if (info.sandbox === "container") return <div className="notice ok">🛡 The repository's install and test scripts run in an isolated container (no network during checks).</div>;
-  if (info.sandbox === "refuse") return <div className="error">Container isolation is required (FACTORY_SANDBOX=container) but no Docker/Podman engine was found.</div>;
+  if (info.sandbox === "container") {
+    return (
+      <Alert variant="success">
+        <AlertDescription>The repository's install and test scripts run in an isolated container (no network during checks).</AlertDescription>
+      </Alert>
+    );
+  }
+  if (info.sandbox === "refuse") return <ErrorAlert>Container isolation is required (FACTORY_SANDBOX=container) but no Docker/Podman engine was found.</ErrorAlert>;
   return (
-    <div className="notice warn">
-      <b>Not isolated:</b> repository scripts run on this machine as you (hardened environment). Container isolation is off (FACTORY_SANDBOX=host).
-      {remote ? (
-        <label className="check">
-          <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I trust this repository to run its scripts on my machine
-          {info.untrustedPolicy === "refuse" && !trusted ? <span className="hint"> (required: untrusted remote repositories are refused)</span> : null}
-        </label>
-      ) : null}
-    </div>
+    <Alert variant="warning">
+      <AlertTitle>Not isolated</AlertTitle>
+      <AlertDescription>
+        Repository scripts run on this machine as you (hardened environment). Container isolation is off (FACTORY_SANDBOX=host).
+        {remote ? (
+          <span className="check-row">
+            <Checkbox id="trust-repo" checked={trusted} onCheckedChange={(v) => setTrusted(v === true)} />
+            <Label htmlFor="trust-repo">I trust this repository to run its scripts on my machine</Label>
+            {info.untrustedPolicy === "refuse" && !trusted ? <span className="hint">(required: untrusted remote repositories are refused)</span> : null}
+          </span>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -207,81 +322,103 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
     });
 
   return (
-    <div className="page" style={{ maxWidth: 760 }}>
-      <div className="card spaced">
-        <h2>Start a run</h2>
-        <p className="muted" style={{ marginTop: 0 }}>
-          The factory clones the repository, understands it, plans and implements the change on a new <span className="mono">factory/…</span> branch, reviews it,
-          and stops for your approval. Nothing is pushed until you confirm.
-        </p>
+    <div className="page narrow">
+      <Card>
+        <CardHeader>
+          <CardTitle level={1}>Start a run</CardTitle>
+          <CardDescription>
+            The factory clones the repository, understands it, plans and implements the change on a new <span className="mono">factory/…</span> branch, reviews it,
+            and stops for your approval. Nothing is pushed until you confirm.
+          </CardDescription>
+        </CardHeader>
         {!project ? (
           <>
-            <label className="field">
-              Repository
-              <input
-                type="text"
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && repo.trim() && !busy) void lookUp();
-                }}
-                placeholder="https://github.com/you/repo.git or a local path"
-                spellCheck={false}
-                autoFocus
-              />
-              <span className="hint">Private repositories: a token stored with <span className="mono">factory credentials add</span>, otherwise your machine's Git credentials.</span>
-            </label>
-            {error ? <div className="error">{error}</div> : null}
-            <div className="row">
-              <button className="btn primary" disabled={busy || !repo.trim()} onClick={() => void lookUp()}>
-                {busy ? "Looking up…" : "Continue"}
-              </button>
-            </div>
+            <CardContent>
+              <div className="stack">
+                <Field>
+                  <FieldLabel htmlFor="repo">Repository</FieldLabel>
+                  <Input
+                    id="repo"
+                    mono
+                    value={repo}
+                    onChange={(e) => setRepo(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && repo.trim() && !busy) void lookUp();
+                    }}
+                    placeholder="https://github.com/you/repo.git or a local path"
+                    spellCheck={false}
+                    autoFocus
+                  />
+                  <FieldDescription>
+                    Private repositories: a token stored with <span className="mono">factory credentials add</span>, otherwise your machine's Git credentials.
+                  </FieldDescription>
+                </Field>
+                {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+              </div>
+            </CardContent>
+            <CardFooter>
+              <Button loading={busy} disabled={!repo.trim()} onClick={() => void lookUp()}>Continue</Button>
+            </CardFooter>
           </>
         ) : (
           <>
-            <div className="project">
-              <div className="project-icon" aria-hidden>{project.name.slice(0, 1).toUpperCase()}</div>
-              <div className="grow" style={{ minWidth: 0 }}>
-                <div className="project-name">
-                  {project.owner ? <span className="muted">{project.owner} / </span> : null}
-                  {project.name}
-                </div>
-                <div className="mono muted project-source" title={project.source}>{project.source}</div>
+            <CardContent>
+              <div className="stack">
+                <Item variant="outline">
+                  <ItemMedia>
+                    <span className="project-icon" aria-hidden>{project.name.slice(0, 1).toUpperCase()}</span>
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      {project.owner ? <span className="muted">{project.owner} / </span> : null}
+                      {project.name}
+                    </ItemTitle>
+                    <ItemDescription lines={1}>
+                      <span className="mono" title={project.source}>{project.source}</span>
+                    </ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    <Button variant="secondary" size="small" disabled={busy} onClick={() => { setProject(undefined); setError(undefined); }}>Change</Button>
+                  </ItemActions>
+                </Item>
+                {project.empty ? (
+                  <Alert variant="success">
+                    <AlertDescription>This repository is empty: the factory sets up a new project in it.</AlertDescription>
+                  </Alert>
+                ) : (
+                  <Field>
+                    <FieldLabel>Branch</FieldLabel>
+                    <Select value={branch} onValueChange={setBranch}>
+                      <SelectTrigger fullWidth>
+                        <SelectValue placeholder="Choose a branch" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {project.branches.map((b) => (
+                          <SelectItem key={b} value={b}>{b}{b === project.defaultBranch ? " (default)" : ""}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FieldDescription>
+                      Work starts from this branch, and the pull request targets it. {project.branches.length} branch{project.branches.length === 1 ? "" : "es"} found.
+                    </FieldDescription>
+                  </Field>
+                )}
+                <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
+                <McpSummary />
+                <Field>
+                  <FieldLabel htmlFor="task">What should change?</FieldLabel>
+                  <Textarea id="task" rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} autoFocus />
+                  <FieldDescription>Describe the outcome; be specific about names, messages and edge cases. The factory asks only if something critical is missing.</FieldDescription>
+                </Field>
+                {error ? <ErrorAlert>{error}</ErrorAlert> : null}
               </div>
-              <button className="btn" disabled={busy} onClick={() => { setProject(undefined); setError(undefined); }}>Change</button>
-            </div>
-            {project.empty ? (
-              <div className="notice ok">This repository is empty: the factory sets up a new project in it.</div>
-            ) : (
-              <label className="field">
-                Branch
-                <select value={branch} onChange={(e) => setBranch(e.target.value)}>
-                  {project.branches.map((b) => (
-                    <option key={b} value={b}>{b}{b === project.defaultBranch ? " (default)" : ""}</option>
-                  ))}
-                </select>
-                <span className="hint">
-                  Work starts from this branch, and the pull request targets it. {project.branches.length} branch{project.branches.length === 1 ? "" : "es"} found.
-                </span>
-              </label>
-            )}
-            <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
-            <McpSummary />
-            <label className="field">
-              What should change?
-              <textarea rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} autoFocus />
-              <span className="hint">Describe the outcome; be specific about names, messages and edge cases. The factory asks only if something critical is missing.</span>
-            </label>
-            {error ? <div className="error">{error}</div> : null}
-            <div className="row">
-              <button className="btn primary" disabled={busy || !task.trim() || (!project.empty && !branch)} onClick={() => void start()}>
-                {busy ? "Starting…" : "Start run"}
-              </button>
-            </div>
+            </CardContent>
+            <CardFooter>
+              <Button loading={busy} disabled={!task.trim() || (!project.empty && !branch)} onClick={() => void start()}>Start run</Button>
+            </CardFooter>
           </>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 /**
- * MCP servers page: connect MCP servers the way you do in Claude Code (a local command, a remote URL, or
+ * MCP servers page: connect MCP servers (a local command, a remote URL, or
  * pasted `mcpServers` JSON), choose which agents use each one, test the connection and sign in.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -88,9 +88,14 @@ export function McpPage() {
           {!adding ? <button className="btn primary" onClick={() => { setAdding(true); setEditing(undefined); }}>+ Add server</button> : null}
         </div>
         <p className="muted" style={{ marginTop: 6 }}>
-          Connect MCP servers the way you do in Claude Code. The factory's agents use them to look up what the repository cannot tell them, such as a library's documentation, an
-          API, or your issue tracker. Each server goes only to the agents you tick. Tools with destructive names (delete, drop, …) are never offered.
+          MCP servers give the factory's agents access to what the repository cannot tell them, such as a library's documentation, an API, or your
+          issue tracker. Each server goes only to the agents you tick. Tools with destructive names (delete, drop, …) are never offered.
         </p>
+        <ol className="muted" style={{ marginTop: 6, paddingLeft: 20 }}>
+          <li>Click <b>+ Add server</b> and choose how to connect: a <b>local</b> server started by a command (e.g. <span className="mono">npx -y @upstash/context7-mcp</span>), a <b>remote</b> server at an HTTP URL, or a pasted <span className="mono">mcpServers</span> JSON block.</li>
+          <li>Add any environment variables or headers the server needs, such as an API token.</li>
+          <li>Tick the agents that should use it, save, then use <b>Test</b> to check the connection (and sign in if the server asks).</li>
+        </ol>
         <div className="hint">
           Saved in <span className="mono">{o.configPath}</span> (set <span className="mono">FACTORY_MCP_CONFIG</span> to move it). Changes apply to the next agent step of every run.
         </div>
@@ -120,7 +125,7 @@ export function McpPage() {
       {o.servers.length === 0 && !adding ? (
         <div className="card empty">
           No servers yet. Add a local server (a command such as <span className="mono">npx -y @upstash/context7-mcp</span>), a remote URL, or paste the{" "}
-          <span className="mono">mcpServers</span> JSON from Claude Code or Cursor.
+          <span className="mono">mcpServers</span> JSON block from an MCP client config.
         </div>
       ) : null}
 
@@ -334,7 +339,7 @@ function ServerForm({ overview, server, onCancel, onSaved }: { overview: McpOver
         <label className="field">
           Configuration JSON
           <textarea rows={10} className="mono" value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} placeholder={'{\n  "mcpServers": {\n    "context7": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] }\n  }\n}'} />
-          <span className="hint">The same format as Claude Code, Cursor and Pi. Tokens in it are stored encrypted. Agents and tool rules can be changed after adding.</span>
+          <span className="hint">The standard <span className="mono">mcpServers</span> format used by most MCP clients. Tokens in it are stored encrypted. Agents and tool rules can be changed after adding.</span>
         </label>
       ) : mode === "local" ? (
         <>

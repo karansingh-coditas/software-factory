@@ -38,7 +38,8 @@ export function authConfigArgs(): string[] {
   ];
 }
 
-export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+/** `input`: text written to git's stdin (e.g. paths for `--stdin-paths`). */
+export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth; input?: string } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
   if (opts.auth) {
     env.FACTORY_GIT_USERNAME = opts.auth.username;
@@ -46,7 +47,7 @@ export function git(cwd: string, args: string[], opts: { allowFailure?: boolean;
   }
   const fullArgs = opts.auth ? [...authConfigArgs(), ...args] : args;
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       fullArgs,
       {
@@ -71,6 +72,10 @@ export function git(cwd: string, args: string[], opts: { allowFailure?: boolean;
         resolve({ stdout, stderr, code });
       },
     );
+    if (opts.input !== undefined) {
+      child.stdin?.on("error", () => { /* git exited early; its exit code reports the problem */ });
+      child.stdin?.end(opts.input);
+    }
   });
 }
 

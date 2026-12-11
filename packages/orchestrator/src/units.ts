@@ -20,7 +20,7 @@ import {
 } from "@factory/agents";
 import { changedBetween, diffBetween, git, restoreWorkspace, revParse, snapshotWorkspace, type Snapshot } from "@factory/git";
 import { compareToBaseline, passed, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
-import type { RunContext } from "./context.ts";
+import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { contextBudgetChars, type UnitOutcome } from "./types.ts";
 
 export interface UnitsResult {
@@ -88,6 +88,8 @@ export async function executeUnits(
       attempts = attempt + 1;
       ctx.emit({ type: "stage", stage: "implement", status: "start", detail: attempt === 0 ? label : `${unit.id} fix attempt ${attempt}` });
       const impl = await ctx.agent(implementerSpec, prompt, [runCheckTool]);
+      // A baseline check the agent triggered may have lost the change: never continue on the base tree.
+      assertWorkspaceIntact(ctx);
       if (impl.ok) {
         unitResult = impl.value;
         ctx.save(`unit_${unit.id}_attempt${attempt}.json`, impl.value);
@@ -118,6 +120,7 @@ export async function executeUnits(
         await ctx.cleanTooling();
         const diff = await currentDiff(ctx, head);
         const analysis = await ctx.agent(analystSpec(ws), renderAnalysisPrompt({ unit, failures, diff, maxChars: Math.floor(budget * 0.4) }));
+        assertWorkspaceIntact(ctx);
         if (analysis.ok) {
           tasks = analysis.value.fixTasks;
           ctx.save(`analysis_${unit.id}_attempt${attempt}.json`, analysis.value);

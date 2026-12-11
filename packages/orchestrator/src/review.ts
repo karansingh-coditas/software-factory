@@ -16,7 +16,7 @@ import {
 import { changedBetween, restoreWorkspace, snapshotWorkspace } from "@factory/git";
 import { renderConventions } from "@factory/repo-intel";
 import { compareToBaseline, passed, type CheckRun, type ValidationVerdict } from "@factory/validation";
-import type { RunContext } from "./context.ts";
+import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { currentDiff } from "./units.ts";
 import { contextBudgetChars, type ReviewSummary } from "./types.ts";
 
@@ -68,6 +68,7 @@ export async function reviewAndCorrect(
     const passesWithIssues = new Set<ReviewPass>();
     for (const pass of passes) {
       const out = await ctx.agent(reviewerSpec(pass, args.brief), prompt);
+      assertWorkspaceIntact(ctx);
       if (!out.ok) {
         ctx.emit({ type: "warn", message: `reviewer ${pass} produced no review (${out.reason}); skipping that concern this round` });
         continue;
@@ -91,6 +92,8 @@ export async function reviewAndCorrect(
     ctx.emit({ type: "stage", stage: "correct", status: "start", detail: `round ${round + 1}: ${latest.length} finding(s)` });
     const before = head;
     const fix = await ctx.agent(implementerSpec, renderFindingsFixPrompt({ brief: args.brief, findings: latest, round: round + 1, checkKinds: checks.map((c) => c.id) }), [runCheckTool]);
+    // A baseline check the fixer triggered may have lost the change: never continue on the base tree.
+    assertWorkspaceIntact(ctx);
     if (!fix.ok) ctx.emit({ type: "warn", message: `fixer produced no result (${fix.reason})` });
     ({ run: lastRun, verdict } = await ctx.validate(`review-fix-r${round + 1}`, { scope: "changed" }));
     if (!verdict.ok) {

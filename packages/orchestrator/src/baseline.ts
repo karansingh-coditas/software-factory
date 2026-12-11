@@ -52,26 +52,63 @@ export function lazyBaseline(runOnBase: (cmd: DiscoveredCommand) => Promise<Comm
 }
 
 const ID = ["-c", "user.name=AI Software Factory", "-c", "user.email=factory@localhost"];
-const stashTop = async (ws: string) => (await git(ws, ["rev-parse", "-q", "--verify", "refs/stash"], { allowFailure: true })).stdout.trim();
+
+/** The git runner withBaseTree uses (injectable so tests can simulate git failures). */
+export type GitRunner = typeof git;
+
+/**
+ * The change could not be brought back after a baseline check. The workspace no longer holds the change
+ * (or holds only part of it), so the run must stop; the change is kept in the named stash commit.
+ */
+export class WorkspaceRestoreError extends Error {
+  constructor(public readonly stash: string, detail: string) {
+    super(`could not restore the change after a baseline check; the workspace may be incomplete. The change is saved in stash commit ${stash} (recover it with: git stash apply ${stash}): ${detail}`);
+    this.name = "WorkspaceRestoreError";
+  }
+}
 
 /**
  * Runs fn with the working tree at HEAD: the change (tracked edits and new files) is stashed, fn runs,
- * whatever fn left behind is discarded and the change is restored. With no changes, it just runs fn.
- * Ignored files (installed dependencies) are untouched throughout.
+ * whatever fn left behind is discarded and the change is restored. With no changes, fn runs on the tree
+ * as it is and whatever it leaves behind is discarded too. Ignored files (installed dependencies) are
+ * untouched throughout. Throws WorkspaceRestoreError when the change cannot be restored.
  */
-export async function withBaseTree<T>(ws: string, fn: () => Promise<T>): Promise<T> {
-  const before = await stashTop(ws);
-  await git(ws, [...ID, "stash", "push", "-q", "--include-untracked", "-m", "factory: change set aside for a baseline check"]);
-  const stash = await stashTop(ws);
-  if (!stash || stash === before) return fn(); // nothing to set aside
+export async function withBaseTree<T>(ws: string, fn: () => Promise<T>, run: GitRunner = git): Promise<T> {
+  const stashTop = async () => (await run(ws, ["rev-parse", "-q", "--verify", "refs/stash"], { allowFailure: true })).stdout.trim();
+  // Discard what fn wrote. Never throws: the restore that follows must always be attempted.
+  const discard = async () => {
+    const problems: string[] = [];
+    for (const args of [["reset", "--hard", "-q"], ["clean", "-fdq"]]) {
+      try {
+        const r = await run(ws, args, { allowFailure: true });
+        if (r.code !== 0) problems.push(`git ${args[0]}: ${r.stderr.trim()}`);
+      } catch (e) {
+        problems.push(`git ${args[0]}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return problems;
+  };
+  const before = await stashTop();
+  await run(ws, [...ID, "stash", "push", "-q", "--include-untracked", "-m", "factory: change set aside for a baseline check"]);
+  const stash = await stashTop();
+  if (!stash || stash === before) {
+    // Nothing to set aside.
+    try {
+      return await fn();
+    } finally {
+      await discard();
+    }
+  }
   try {
     return await fn();
   } finally {
-    await git(ws, ["reset", "--hard", "-q"]);
-    await git(ws, ["clean", "-fdq"]);
-    const pop = await git(ws, [...ID, "stash", "pop", "-q"], { allowFailure: true });
-    if (pop.code !== 0) {
-      throw new Error(`could not restore the change after a baseline check; it is saved in git stash ${stash} (git stash pop): ${pop.stderr.trim()}`);
+    const problems = await discard();
+    let pop: { code: number; stderr: string };
+    try {
+      pop = await run(ws, [...ID, "stash", "pop", "-q"], { allowFailure: true });
+    } catch (e) {
+      pop = { code: -1, stderr: e instanceof Error ? e.message : String(e) };
     }
+    if (pop.code !== 0) throw new WorkspaceRestoreError(stash, [pop.stderr.trim(), ...problems].filter(Boolean).join("; ") || `git stash pop exited ${pop.code}`);
   }
 }

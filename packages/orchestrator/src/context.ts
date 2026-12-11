@@ -18,7 +18,7 @@ import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type C
 import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, RunUsage, Stage } from "./types.ts";
 import { renderLessons, type LessonStore } from "./lessons.ts";
-import { withBaseTree, type Baseline } from "./baseline.ts";
+import { WorkspaceRestoreError, withBaseTree, type Baseline } from "./baseline.ts";
 
 export interface RunContext {
   opts: RunOptions;
@@ -80,6 +80,11 @@ export interface RunContext {
    * formatter) is not tooling: it is kept as rewritten, with a warning.
    */
   withToolingDetection<T>(fn: () => Promise<T>): Promise<T>;
+  /**
+   * Set when a baseline check could not restore the change (see withBaseTree): the workspace no longer
+   * holds the change, so the run must end. Checked after every agent call and before every validation.
+   */
+  workspaceBroken?: Error;
   // Filled in as the run progresses.
   profile?: RepoProfile;
   checks?: DiscoveredCommand[];
@@ -92,6 +97,32 @@ export interface RunContext {
 async function changedPaths(ws: string): Promise<string[]> {
   const out = (await git(ws, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout;
   return out.split("\0").filter(Boolean).map((e) => e.slice(3).replace(/\\/g, "/"));
+}
+
+/**
+ * `{path → blob hash}` for files in the working tree, fed to git on stdin (no command-line length limit).
+ * Never throws: a file that cannot be hashed (vanished or locked since it was listed) maps to "deleted".
+ */
+export async function hashFiles(ws: string, files: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!files.length) return out;
+  const hashOf = async (paths: string[]) => {
+    try {
+      const r = await git(ws, ["hash-object", "--stdin-paths"], { allowFailure: true, input: paths.join("\n") + "\n" });
+      const lines = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+      return r.code === 0 && lines.length === paths.length ? lines : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const all = await hashOf(files);
+  if (all) {
+    files.forEach((p, i) => out.set(p, all[i]!));
+    return out;
+  }
+  // Some file could not be read: hash one at a time so only that file is affected.
+  for (const p of files) out.set(p, (await hashOf([p]))?.[0] ?? "deleted");
+  return out;
 }
 
 /** `{path → blob hash | "deleted"}` for every path that differs from HEAD (see changedPaths). */
@@ -108,10 +139,7 @@ async function snapshotChanged(ws: string): Promise<Map<string, string>> {
     if (isFile) files.push(p);
     else snap.set(p, "deleted");
   }
-  if (files.length) {
-    const hashes = (await git(ws, ["hash-object", "--", ...files])).stdout.trim().split(/\r?\n/);
-    files.forEach((p, i) => snap.set(p, hashes[i] ?? ""));
-  }
+  for (const [p, h] of await hashFiles(ws, files)) snap.set(p, h);
   return snap;
 }
 
@@ -126,6 +154,7 @@ export function runOnBase(ctx: RunContext, cmd: DiscoveredCommand): Promise<Comm
     ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
     return r;
   };
+  if (ctx.workspaceBroken) return Promise.reject(ctx.workspaceBroken);
   return withBaseTree(ctx.ws, async () => {
     const first = await once("baseline");
     if (passed(first)) return first;
@@ -137,7 +166,16 @@ export function runOnBase(ctx: RunContext, cmd: DiscoveredCommand): Promise<Comm
     }
     ctx.emit({ type: "warn", message: `${cmd.id} already fails on the original code (see logs/baseline-${safe}.log): regressions in it cannot be detected` });
     return first;
+  }).catch((e: unknown) => {
+    // The change is gone from the workspace: every later step must stop (see assertWorkspaceIntact).
+    if (e instanceof WorkspaceRestoreError) ctx.workspaceBroken ??= e;
+    throw e;
   });
+}
+
+/** Throws the restore failure recorded by runOnBase, if any: the run cannot continue without its change. */
+export function assertWorkspaceIntact(ctx: Pick<RunContext, "workspaceBroken">): void {
+  if (ctx.workspaceBroken) throw ctx.workspaceBroken;
 }
 
 export class RunCancelled extends Error {
@@ -244,6 +282,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     async validate(label, checkOpts) {
       const baseline = ctx.baseline;
       if (!baseline) throw new Error("validate() before baseline");
+      assertWorkspaceIntact(ctx);
       const checks = ctx.checks ?? [];
       const run = await ctx.check(label, checkOpts);
       if (run.results.length >= checks.length) ctx.fullValidationRan = true;
@@ -271,6 +310,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         const cmd = checks.find((c) => c.id === failed.id);
         if (cmd) await baseline.resultFor(cmd);
       }
+      assertWorkspaceIntact(ctx);
       return { run, verdict: compareToBaseline(baseline.known(), run), flaky };
     },
     toolingPaths: [],

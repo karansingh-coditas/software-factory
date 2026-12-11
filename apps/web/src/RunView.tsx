@@ -109,6 +109,8 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
         ) : null}
       </div>
 
+      <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
+
       {detail.archived ? (
         <div className="card archived-banner row">
           <span className="grow">
@@ -123,7 +125,6 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       <AskedQuestionsCard detail={detail} after={after} />
       <ChangeCard detail={detail} after={after} />
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
-      <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
     </div>
   );
 }

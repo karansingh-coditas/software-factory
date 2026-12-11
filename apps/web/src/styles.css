@@ -140,6 +140,18 @@ button.step:not(:disabled):hover { border-color: currentColor; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; overflow-x: auto; }
 .tab { white-space: nowrap; }
 .tab.empty { color: var(--muted); opacity: .45; cursor: not-allowed; }
+.accordion { display: grid; gap: 8px; }
+.acc-section { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.acc-section > summary { cursor: pointer; list-style: none; padding: 9px 12px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; display: flex; align-items: center; gap: 8px; user-select: none; }
+.acc-section > summary::-webkit-details-marker { display: none; }
+.acc-section > summary::before { content: "▸"; font-size: 11px; transition: transform .15s; }
+.acc-section[open] > summary::before { transform: rotate(90deg); }
+.acc-section[open] > summary { color: var(--text); border-bottom: 1px solid var(--border); }
+.acc-body { padding: 10px 12px 12px; }
+.acc-body h4 { margin: 10px 0 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.acc-body h4:first-child { margin-top: 0; }
+.acc-body .approach { margin: 0; line-height: 1.5; }
+.bullets { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .tab.empty.active { border-bottom-color: var(--border); }
 .tab { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 550; border-bottom: 2px solid transparent; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }

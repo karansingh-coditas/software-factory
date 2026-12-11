@@ -694,20 +694,31 @@ function PlanTab({ detail }: { detail: RunDetail }) {
   const b = detail.brief;
   if (!b) return <div className="muted">The task brief appears after triage.</div>;
   return (
-    <div>
-      <h3>Task</h3>
-      <div style={{ whiteSpace: "pre-wrap" }}>{detail.task}</div>
-      <h3>Requirements</h3>
-      <table className="list"><tbody>{b.requirements.map((r) => <tr key={r.id}><td className="mono" style={{ width: 50 }}>{r.id}</td><td>{r.text}</td><td className="hint">{r.source}</td></tr>)}</tbody></table>
+    <div className="accordion">
+      <Section title="Task" open>
+        <div style={{ whiteSpace: "pre-wrap" }}>{detail.task}</div>
+      </Section>
+      <Section title="Requirements" open>
+        <ul className="bullets">
+          {b.requirements.map((r) => (
+            <li key={r.id}><span className="mono hint">{r.id}</span> {r.text} <span className="hint">· {r.source}</span></li>
+          ))}
+        </ul>
+      </Section>
       {b.assumptions.length ? (
-        <>
-          <h3>Assumptions the factory made</h3>
-          <table className="list"><tbody>{b.assumptions.map((a) => <tr key={a.id}><td className="mono" style={{ width: 50 }}>{a.id}</td><td>{a.text}</td><td><span className={`pill ${a.impact === "high" ? "warn" : ""}`}>{a.impact}</span></td></tr>)}</tbody></table>
-        </>
+        <Section title="Assumptions">
+          <ul className="bullets">
+            {b.assumptions.map((a) => (
+              <li key={a.id}><span className="mono hint">{a.id}</span> {a.text} <span className={`pill ${a.impact === "high" ? "warn" : ""}`}>{a.impact} impact</span></li>
+            ))}
+          </ul>
+        </Section>
       ) : null}
       {detail.plan ? (
-        <>
-          <h3>Plan · {detail.plan.approach}</h3>
+        <Section title="Plan">
+          <h4>Approach</h4>
+          <p className="approach">{detail.plan.approach}</p>
+          <h4>Units</h4>
           <table className="list">
             <thead><tr><th>Unit</th><th>What</th><th>Files</th><th>Result</th></tr></thead>
             <tbody>
@@ -724,15 +735,25 @@ function PlanTab({ detail }: { detail: RunDetail }) {
               })}
             </tbody>
           </table>
-        </>
+        </Section>
       ) : null}
       {detail.checks?.length ? (
-        <>
-          <h3>Checks vs. baseline</h3>
+        <Section title="Checks">
+          <h4>Compared with the baseline</h4>
           <div className="row">{detail.checks.map((c) => <span key={c.kind} className={`pill ${c.verdict === "ok" || c.verdict === "fixed" ? "ok" : c.verdict === "still_failing" ? "warn" : "bad"}`}>{c.kind}: {c.verdict.replace("_", " ")}</span>)}</div>
-        </>
+        </Section>
       ) : null}
     </div>
+  );
+}
+
+/** One collapsible part of the Brief & plan tab: a short heading, details below when expanded. */
+function Section({ title, open, children }: { title: string; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details className="acc-section" open={open}>
+      <summary>{title}</summary>
+      <div className="acc-body">{children}</div>
+    </details>
   );
 }
 

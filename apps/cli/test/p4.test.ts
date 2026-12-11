@@ -27,7 +27,7 @@ const BRIEF = {
   requirements: [{ id: "R1", text: "format helper", source: "user" }, { id: "R2", text: "text helper", source: "user" }],
   assumptions: [],
   questions: [],
-  tier: "M",
+  tier: "moderate",
   tierSignals: [],
   outOfScope: [],
 };

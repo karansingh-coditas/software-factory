@@ -49,7 +49,7 @@ function brief(c: Conversation) {
       : [{ id: "R1", text: "pct(0.25) returns '25%'", source: "user" }],
     assumptions: [{ id: "A1", text: "Helpers live in src/util next to the existing string helpers and use ES module exports.", impact: "low" }],
     questions: c.lastUser.includes("[ask]") && !c.lastUser.includes("Answers to your earlier questions") ? [QUESTION] : [],
-    tier: multi ? "M" : "S",
+    tier: multi ? "moderate" : "routine",
     tierSignals: [],
     outOfScope: [],
   };

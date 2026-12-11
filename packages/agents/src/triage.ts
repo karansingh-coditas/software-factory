@@ -1,4 +1,4 @@
-import { TaskBrief } from "@factory/core";
+import { TaskBrief, TIER_INFO, TIERS } from "@factory/core";
 import type { AgentSpec } from "@factory/pi-runtime";
 import { renderRepoSummary, type RepoProfile } from "@factory/repo-intel";
 
@@ -11,7 +11,8 @@ Rules:
 - Prefer reasonable assumptions over questions. Record each assumption (A1, A2, ...) with its impact.
 - Ask a question ONLY if the task cannot be done safely without the answer. Mark it blocking=true only in that case. Most tasks need no questions.
 - If the request contains answers to earlier questions or guidance from a previous attempt, follow them and do NOT ask about those points again.
-- Pick the tier by expected size: S = one small change in 1-2 files; M = a few files; L = several components; XL = architectural.
+- Pick the tier by expected size and risk:
+${TIERS.map((t) => `  - ${t}: ${TIER_INFO[t].description}`).join("\n")}
 - taskType: bugfix (wrong behaviour), feature (new behaviour), refactor, chore, docs.
 - You may look at files with read/ls/find/grep if the request mentions code you need to understand. Keep it brief: a few targeted reads (about 8 tool calls) are enough; detailed exploration happens later.
 - When done, call submit_result with the brief. Do not reply with plain text.`;

@@ -1,4 +1,4 @@
-/** P7: tier XL — milestone plan, mandatory approval, milestone-by-milestone execution and review. */
+/** P7: architectural tier — milestone plan, mandatory approval, milestone-by-milestone execution and review. */
 import { afterEach, describe, expect, it } from "vitest";
 import { git } from "@factory/git";
 import { runTask, taskWithAnswers } from "@factory/orchestrator";
@@ -16,7 +16,7 @@ const BRIEF = {
   ],
   assumptions: [],
   questions: [],
-  tier: "XL",
+  tier: "architectural",
   tierSignals: ["new subsystem"],
   outOfScope: [],
 };
@@ -59,7 +59,7 @@ function script(c: Conversation) {
   return submit({ unitId: id, status: "done", filesChanged: [f.src[0], f.test[0]], summary: `did ${id}`, testsAddedOrUpdated: [f.test[0]] });
 }
 
-describe("tier XL milestones", { timeout: 120_000 }, () => {
+describe("architectural tier milestones", { timeout: 120_000 }, () => {
   it("asks for approval of the milestone plan, then implements and reviews milestone by milestone", async () => {
     const s = await setup(script);
     const r1 = await runTask({ source: s.source, task: TASK, rt: s.rt });
@@ -75,7 +75,7 @@ describe("tier XL milestones", { timeout: 120_000 }, () => {
     const task2 = taskWithAnswers(TASK, r1.questions!, { "Q-milestones": "approve" });
     const r2 = await runTask({ autoCommit: true, source: s.source, task: task2, rt: s.rt, parentRunId: r1.runId });
     expect(r2.status, r2.error).toBe("committed");
-    expect(r2.tier).toBe("XL");
+    expect(r2.tier).toBe("architectural");
     // The approved plan was reused, not re-planned: only per-milestone (unit) planning calls happened.
     const planners = harness.mock!.requests.slice(before).map((x) => parse(x)).filter((c) => c.role === "planner");
     expect(planners.every((c) => !/planning a LARGE change/.test(JSON.stringify(c.req.body.messages[0])))).toBe(true);

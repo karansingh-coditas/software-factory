@@ -3,7 +3,7 @@
  *   review (per concern) → normalise findings → blocking/major? → fixer → re-validate → re-review …
  * Bounded by maxReviewRounds. A correction that breaks checks is rolled back, never kept.
  */
-import type { Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
+import { isSingleUnitTier, type Plan, type ReviewFinding, type TaskBrief, type Tier } from "@factory/core";
 import {
   createRunCheckTool,
   implementerSpec,
@@ -21,8 +21,8 @@ import { currentDiff } from "./units.ts";
 import { contextBudgetChars, type ReviewSummary } from "./types.ts";
 
 export function reviewPasses(tier: Tier): ReviewPass[] {
-  if (tier === "S") return ["combined"];
-  if (tier === "M") return ["requirements", "correctness", "tests"];
+  if (isSingleUnitTier(tier)) return ["combined"];
+  if (tier === "moderate") return ["requirements", "correctness", "tests"];
   return ["requirements", "correctness", "conventions", "tests"];
 }
 
@@ -121,7 +121,7 @@ export async function reviewAndCorrect(
     head = snap.commit;
     ctx.emit({ type: "stage", stage: "correct", status: "done", detail: fix.ok ? fix.value.summary.slice(0, 160) : "applied" });
     // Re-review: concerns that raised issues, plus requirements (fixes can regress coverage).
-    passes = [...new Set<ReviewPass>([...passesWithIssues, args.tier === "S" ? "combined" : "requirements"])];
+    passes = [...new Set<ReviewPass>([...passesWithIssues, isSingleUnitTier(args.tier) ? "combined" : "requirements"])];
   }
 
   return {

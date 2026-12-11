@@ -179,7 +179,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     ...BRIEF,
     summary: "Raise the VIP rate and report the version on /health",
     taskType: "feature",
-    tier: "M",
+    tier: "moderate",
     requirements: [
       { id: "R1", text: "VIP customers get 10% off", source: "user" },
       { id: "R2", text: "GET /health includes the package version", source: "user" },
@@ -197,7 +197,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     ],
   });
 
-  it("plans tier M work, executes units in order with chained snapshots, and reviews per concern", async () => {
+  it("plans moderate work, executes units in order with chained snapshots, and reviews per concern", async () => {
     let planAttempts = 0;
     const s = await setup((c) => {
       if (c.role === "triage") return submit(M_BRIEF);
@@ -212,7 +212,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     const r = await runTask({ autoCommit: true, source: s.source, task: "VIP 10% and version on health", rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
-    expect(r.tier).toBe("M");
+    expect(r.tier).toBe("moderate");
     expect(planAttempts).toBe(2);
     expect(r.units?.map((u) => `${u.unitId}:${u.status}:${u.files.map((f) => f.path).join(",")}`)).toEqual([
       "U1:done:src/config.js",
@@ -225,7 +225,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     // Both units change one line each: tiny groups merge, so the plan has a single commit covering U1+U2.
     expect(r.commitPlan?.commits.map((c) => c.unitIds)).toEqual([["U1", "U2"]]);
     expect(r.commitShas).toHaveLength(1);
-    // Tier M reviews requirements, correctness and tests.
+    // Moderate tasks review requirements, correctness and tests.
     const passes = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "reviewer").map((c) => c.pass);
     expect(new Set(passes)).toEqual(new Set(["requirements", "correctness", "tests"]));
     expect(r.review).toMatchObject({ rounds: 1, remaining: [] });

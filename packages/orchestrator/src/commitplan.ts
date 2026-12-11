@@ -2,13 +2,14 @@
  * Commit decomposition (BLUEPRINT §11.3).
  *
  * Groups: one per completed unit, in plan order. Review corrections to a file are folded into the last
- * group that touched it; corrections to files no unit touched form a final "review" group. Tier S, or a
+ * group that touched it; corrections to files no unit touched form a final "review" group. A single-unit tier, or a
  * single group, yields one commit. Tiny groups (< 5 changed lines) merge into the next one.
  *
  * Users may edit subjects/bodies and merge ADJACENT commits. Reordering is not offered: later units may
  * depend on earlier ones, and moving them would create intermediate commits that never existed or built.
  */
 import { readFileSync } from "node:fs";
+import { isSingleUnitTier, normalizeTier } from "@factory/core";
 import { changedBetween, git } from "@factory/git";
 import type { RunState } from "./state.ts";
 
@@ -107,7 +108,7 @@ export async function defaultGroupings(state: RunState): Promise<string[][]> {
     const rest = await defaultGroupings({ ...state, units: state.units.slice(1), baseSha: state.units[0]!.snapshot });
     return [["U0"], ...rest];
   }
-  // Milestones (tier XL): one commit per milestone, its review corrections included.
+  // Milestones (architectural tier): one commit per milestone, its review corrections included.
   if (unitIds.some((id) => /^M\d+-/.test(id))) {
     const byMilestone = new Map<string, string[]>();
     for (const id of unitIds) {
@@ -118,7 +119,7 @@ export async function defaultGroupings(state: RunState): Promise<string[][]> {
     if (await hasOrphanCorrections(state)) groups.at(-1)!.push(REVIEW_GROUP);
     return groups;
   }
-  if (state.tier === "S" || unitIds.length <= 1) {
+  if (isSingleUnitTier(normalizeTier(state.tier) ?? "routine") || unitIds.length <= 1) {
     return [[...unitIds, ...(await hasOrphanCorrections(state)) ? [REVIEW_GROUP] : []]];
   }
   let groupings: string[][] = unitIds.map((id) => [id]);

@@ -1,13 +1,13 @@
 /**
  * Run pipeline (BLUEPRINT §2):
  *   PREPARE → ANALYZE (profile, install, index; the baseline is lazy) → TRIAGE → tier → BRANCH → EXPLORE (large repos)
- *   → PLAN (tier M+) → UNITS (implement/validate/fix/snapshot each) → REVIEW ⇄ CORRECT → HYGIENE → COMMIT.
+ *   → PLAN (moderate and up) → UNITS (implement/validate/fix/snapshot each) → REVIEW ⇄ CORRECT → HYGIENE → COMMIT.
  *
  * Code decides what happens next; agents only produce typed artifacts. Nothing is ever pushed.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Plan, Tier } from "@factory/core";
+import { isSingleUnitTier, TIER_INFO, type Plan, type Tier } from "@factory/core";
 import {
   buildContextPack,
   buildRepoKnowledge,
@@ -276,7 +276,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       emit({ type: "stage", stage: "triage", status: "done", detail: `${blocking.length} blocking question(s)` });
       return finish("needs_input", { questions: blocking });
     }
-    emit({ type: "stage", stage: "triage", status: "done", detail: `${brief.taskType}, tier ${brief.tier}: ${brief.summary}` });
+    emit({ type: "stage", stage: "triage", status: "done", detail: `${brief.taskType}, ${TIER_INFO[brief.tier].label}: ${brief.summary}` });
 
     // ── BRANCH ── (a bootstrapped project already has its branch, starting at the empty root commit)
     let branch: string;
@@ -343,25 +343,25 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     const floor = tierFloor(brief, { files: explorerTargets.length + (exploration?.newFiles.length ?? 0), newFiles: exploration?.newFiles.length ?? 0 });
     const tier: Tier = maxTier(brief.tier, floor.tier);
     result.tier = tier;
-    if (tier !== brief.tier) emit({ type: "info", message: `tier raised from ${brief.tier} to ${tier}: ${floor.reasons.join("; ")}` });
+    if (tier !== brief.tier) emit({ type: "info", message: `tier raised from ${TIER_INFO[brief.tier].label} to ${TIER_INFO[tier].label}: ${floor.reasons.join("; ")}` });
 
     let plan: Plan;
     let milestoneRun: MilestonesResult | undefined;
     const contextFor = (q: string) => `${ctx.lessonsFor(q)}${p1Context ? renderContext(p1Context) : renderContextPack(q === query ? pack : buildContextPack(ws, rk, { query: q, budgetChars: budget, targets: explorerTargets, related: explorerRelated }))}`;
-    if (tier === "XL") {
-      // ── MILESTONES (tier XL): plan approval is mandatory ──────────────────
+    if (tier === "architectural") {
+      // ── MILESTONES (architectural tier): plan approval is mandatory ──────────────────
       const gate = await milestoneGate(ctx, { brief, context: contextFor(query) });
       if (gate.kind === "failed") return fail("plan", gate.error);
       if (gate.kind === "declined") return finish("no_changes", { error: "The milestone plan was not approved; nothing was changed. Retry with guidance to get a different plan." });
       if (gate.kind === "ask") return finish("needs_input", { questions: [gate.question] });
       milestoneRun = await runMilestones(ctx, { task: opts.task, brief, milestones: gate.plan, contextFor, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), ...(scaffoldOutcome ? { start: scaffoldOutcome } : {}) });
       plan = milestoneRun.plan;
-    } else if (tier === "S") {
+    } else if (isSingleUnitTier(tier)) {
       const guessTargets = explorerTargets.length ? explorerTargets : pack.files.filter((f) => f.origin !== "target" && !isTestFile(f.path)).slice(0, 2).map((f) => f.path);
       plan = singleUnitPlan(brief, guessTargets);
-      emit({ type: "info", message: "tier S: single work unit, no planning call" });
+      emit({ type: "info", message: `${TIER_INFO[tier].label.toLowerCase()} task: single work unit, no planning call` });
     } else {
-      emit({ type: "stage", stage: "plan", status: "start", detail: `tier ${tier}` });
+      emit({ type: "stage", stage: "plan", status: "start", detail: `${TIER_INFO[tier].label} task` });
       const planOut = await ctx.agent(
         plannerSpec(ws, brief, tier),
         renderPlanPrompt({ task: opts.task, brief, tier, context: contextFor(query), ...(explorerNotes ? { explorerNotes } : {}) }),
@@ -370,8 +370,8 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       plan = planOut.value;
       emit({ type: "stage", stage: "plan", status: "done", detail: plan.units.map((u) => `${u.id} ${u.title}`).join(" | ") });
     }
-    // Tier S has no planner: its single unit is the brief, so the plan holds whatever the brief holds.
-    if (tier === "S") ctx.changes.markSeen(ctx.changes.all().filter((c) => c.seenBy.includes("triage")).map((c) => c.id), "planner");
+    // Single-unit tiers have no planner: the unit is the brief, so the plan holds whatever the brief holds.
+    if (isSingleUnitTier(tier)) ctx.changes.markSeen(ctx.changes.all().filter((c) => c.seenBy.includes("triage")).map((c) => c.id), "planner");
     settleChanges(ctx, "included in the plan");
     result.plan = plan;
     save("plan.json", { tier, floorReasons: floor.reasons, plan });
@@ -419,8 +419,8 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
         // Size review by the change actually made, not the predicted tier: one unit touching at most two
         // source files gets the single combined pass.
         const sourceFilesChanged = new Set(units.outcomes.flatMap((u) => u.files.map((f) => f.path)).filter((p) => !isTestFile(p)));
-        const reviewTier: Tier = plan.units.length === 1 && sourceFilesChanged.size <= 2 ? "S" : tier === "XL" ? "L" : tier;
-        if (reviewTier !== tier) emit({ type: "info", message: `small change (${sourceFilesChanged.size} source file(s)): single combined review pass` });
+        const reviewTier: Tier = plan.units.length === 1 && sourceFilesChanged.size <= 2 ? "routine" : tier === "architectural" ? "complex" : tier;
+        if (isSingleUnitTier(reviewTier) && !isSingleUnitTier(tier)) emit({ type: "info", message: `small change (${sourceFilesChanged.size} source file(s)): single combined review pass` });
         const rev = await reviewAndCorrect(ctx, { brief, plan, tier: reviewTier, head, newFiles });
         if (!rev.superseded || !result.review) result.review = rev.summary;
         head = rev.head;

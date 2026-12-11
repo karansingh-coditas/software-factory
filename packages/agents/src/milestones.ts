@@ -1,6 +1,6 @@
 /**
- * Milestone planning for tier XL (BLUEPRINT §8.2): an architectural change is split into 2-6 milestones,
- * each later planned and reviewed like a tier L task. The milestone plan needs human approval before
+ * Milestone planning for the architectural tier (BLUEPRINT §8.2): an architectural change is split into 2-6 milestones,
+ * each later planned and reviewed like a complex task. The milestone plan needs human approval before
  * any code changes.
  */
 import { Type, type Static } from "typebox";
@@ -40,7 +40,7 @@ export function validateMilestones(plan: MilestonePlan, brief: TaskBrief): strin
 export function milestonePlannerSpec(brief: TaskBrief): AgentSpec<typeof MilestonePlan> {
   return {
     role: "planner",
-    systemPrompt: `You are the Planner agent of an autonomous software factory, planning a LARGE change (tier XL). You do not change code.
+    systemPrompt: `You are the Planner agent of an autonomous software factory, planning a LARGE change (tier: architectural). You do not change code.
 
 Split the task into 2-6 milestones. Each milestone:
 - leaves the software working with all tests passing (no half-done states between milestones);
@@ -62,7 +62,7 @@ export function renderMilestonePrompt(args: { task: string; brief: TaskBrief; co
   return `## Task
 ${args.task.trim()}
 
-## Brief (tier XL)
+## Brief (tier: architectural)
 ${args.brief.summary}
 ${args.brief.requirements.map((r) => `- ${r.id}: ${r.text}`).join("\n")}
 

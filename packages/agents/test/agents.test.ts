@@ -11,7 +11,7 @@ const brief: TaskBrief = {
   requirements: [{ id: "R1", text: "cancel", source: "user" }, { id: "R2", text: "release stock", source: "user" }],
   assumptions: [],
   questions: [],
-  tier: "M",
+  tier: "moderate",
   tierSignals: [],
   outOfScope: [],
 };
@@ -62,7 +62,7 @@ describe("validatePlan", () => {
     expect(validatePlan(plan, brief, ws(), 5)).toEqual([]);
   });
 
-  it("builds a single-unit plan for tier S without an LLM", () => {
+  it("builds a single-unit plan for a routine task without an LLM", () => {
     const p = singleUnitPlan(brief, ["src/a.js"]);
     expect(p.units).toHaveLength(1);
     expect(p.units[0]).toMatchObject({ id: "U1", targetFiles: ["src/a.js"], requirementIds: ["R1", "R2"] });

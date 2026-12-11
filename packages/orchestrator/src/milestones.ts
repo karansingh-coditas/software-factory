@@ -1,5 +1,5 @@
 /**
- * Tier XL (BLUEPRINT §8.2): milestones, each planned and reviewed like a tier L task, after a human
+ * Architectural tier (BLUEPRINT §8.2): milestones, each planned and reviewed like a complex task, after a human
  * approved the milestone plan.
  *
  * Approval uses the normal question flow: the first run plans milestones and stops with an
@@ -48,7 +48,7 @@ export async function milestoneGate(ctx: RunContext, args: { brief: TaskBrief; c
     ctx.emit({ type: "info", message: `executing the milestone plan approved in run ${ctx.opts.parentRunId}: ${parent.milestones.map((m) => `${m.id} ${m.title}`).join(" | ")}` });
     return { kind: "approved", plan: parent };
   }
-  ctx.emit({ type: "stage", stage: "plan", status: "start", detail: "tier XL: milestones" });
+  ctx.emit({ type: "stage", stage: "plan", status: "start", detail: "architectural task: milestones" });
   const out = await ctx.agent(milestonePlannerSpec(args.brief), renderMilestonePrompt({ task: ctx.opts.task, brief: args.brief, context: args.context }));
   if (!out.ok) return { kind: "failed", error: `Planner produced no milestone plan (${out.reason}${out.error ? `: ${out.error}` : ""})` };
   ctx.save("milestone_plan.json", out.value);
@@ -59,7 +59,7 @@ export async function milestoneGate(ctx: RunContext, args: { brief: TaskBrief; c
     question: {
       id: MILESTONE_QUESTION_ID,
       kind: "authorization",
-      context: `This is a large change (tier XL), so it is split into milestones and needs your approval before any code changes.\n\n${renderMilestonePlan(out.value)}`,
+      context: `This is an architectural change, so it is split into milestones and needs your approval before any code changes.\n\n${renderMilestonePlan(out.value)}`,
       question: "Approve this milestone plan?",
       options: [APPROVE, DECLINE],
       recommendedOptionId: APPROVE.id,
@@ -77,7 +77,7 @@ export interface MilestonesResult {
 
 const prefixed = (m: string, u: WorkUnit): WorkUnit => ({ ...u, id: `${m}-${u.id}`, dependsOn: u.dependsOn.map((d) => `${m}-${d}`) });
 
-/** Plan (as tier L), implement and review each milestone in order, on top of the previous one. */
+/** Plan (as a complex task), implement and review each milestone in order, on top of the previous one. */
 export async function runMilestones(
   ctx: RunContext,
   args: { task: string; brief: TaskBrief; milestones: MilestonePlan; contextFor: (query: string) => string; explorerRelated: string[]; explorerNotes?: string; start?: UnitOutcome },
@@ -105,7 +105,7 @@ Later milestones (NOT now): ${args.milestones.milestones.slice(i + 1).map((x) =>
 
     ctx.emit({ type: "stage", stage: "plan", status: "start", detail: `milestone ${label}` });
     const query = `${m.title}\n${m.goal}\n${reqs.map((r) => r.text).join("\n")}`;
-    const planOut = await ctx.agent(plannerSpec(ctx.ws, mBrief, "L"), renderPlanPrompt({ task: mTask, brief: mBrief, tier: "L", context: args.contextFor(query), ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) }));
+    const planOut = await ctx.agent(plannerSpec(ctx.ws, mBrief, "complex"), renderPlanPrompt({ task: mTask, brief: mBrief, tier: "complex", context: args.contextFor(query), ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) }));
     if (!planOut.ok) {
       return { units: { ok: false, outcomes, head, error: `Planner produced no plan for milestone ${m.id} (${planOut.reason})` }, plan: { approach: args.milestones.approach, units: all, risks: [] }, review };
     }
@@ -118,7 +118,7 @@ Later milestones (NOT now): ${args.milestones.milestones.slice(i + 1).map((x) =>
     // A change request re-plans what is left of this milestone; the run re-triages once all milestones are
     // done (a milestone's brief is only a slice of the task's) and folds in anything still missing.
     const onChanges: OnChanges = async (st) => {
-      const f = await foldChanges(ctx, { task: mTask, plan: st.plan, tier: "L", outcomes: st.outcomes, remaining: st.remaining, context: args.contextFor(query), refresh: false, brief: mBrief });
+      const f = await foldChanges(ctx, { task: mTask, plan: st.plan, tier: "complex", outcomes: st.outcomes, remaining: st.remaining, context: args.contextFor(query), refresh: false, brief: mBrief });
       if (!f) return f;
       // Keep ids unique across milestones (M1-U3, ...), like the planned units.
       const fix = (u: WorkUnit) => (u.id.startsWith(`${m.id}-`) ? u : prefixed(m.id, { ...u, dependsOn: u.dependsOn.map((d) => d.replace(new RegExp(`^${m.id}-`), "")) }));
@@ -133,9 +133,9 @@ Later milestones (NOT now): ${args.milestones.milestones.slice(i + 1).map((x) =>
     if (!last.ok) return { units: { ...last, outcomes, error: `Milestone ${m.id} (${m.title}): ${last.error}` }, plan: { approach: args.milestones.approach, units: all, risks: [] }, review };
     head = last.head;
 
-    // Each milestone is reviewed on its own changes, with all four concerns (tier L).
+    // Each milestone is reviewed on its own changes, with all four concerns (complex tier).
     if (ctx.opts.review !== "off") {
-      const rev = await reviewAndCorrect(ctx, { brief: mBrief, plan: mPlan, tier: "L", head, newFiles: mPlan.units.flatMap((u) => u.newFiles), base: milestoneBase, label: `${m.id}_` });
+      const rev = await reviewAndCorrect(ctx, { brief: mBrief, plan: mPlan, tier: "complex", head, newFiles: mPlan.units.flatMap((u) => u.newFiles), base: milestoneBase, label: `${m.id}_` });
       review.rounds += rev.summary.rounds;
       review.resolved += rev.summary.resolved;
       review.remaining.push(...rev.summary.remaining);

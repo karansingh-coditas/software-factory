@@ -27,7 +27,7 @@ function oracle(req: RecordedRequest): MockTurn {
     return submit({
       summary: "Add --version flag", taskType: "feature",
       requirements: [{ id: "R1", text: "Print version and exit 0", source: "user" }],
-      assumptions: [], questions: [], tier: "S", tierSignals: ["single flag"], outOfScope: [],
+      assumptions: [], questions: [], tier: "routine", tierSignals: ["single flag"], outOfScope: [],
     });
   }
   if (system.includes("Explorer")) {

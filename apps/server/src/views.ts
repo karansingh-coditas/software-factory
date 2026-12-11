@@ -1,7 +1,7 @@
 /** Read models for the UI, assembled from a run's directory plus the manager's live state. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HumanQuestion, Plan, TaskBrief } from "@factory/core";
+import { normalizeTier, TIER_INFO, type HumanQuestion, type Plan, type TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
 import { archiveInfo, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
@@ -80,15 +80,15 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     });
   }
   const questions = (summary?.questions ?? []) as HumanQuestion[];
-  const tier = state?.tier ?? planFile?.tier ?? summary?.tier;
+  const tier = normalizeTier(state?.tier ?? planFile?.tier ?? summary?.tier);
   const errorText = summary?.error ?? state?.escalation?.reason;
 
   return {
     ...item,
     running,
     ...(errorText ? { error: errorText } : {}),
-    ...(tier ? { tier } : {}),
-    ...(brief ? { brief, assumptions: brief.assumptions } : {}),
+    ...(tier ? { tier, tierInfo: TIER_INFO[tier] } : {}),
+    ...(brief ? { brief: { ...brief, tier: normalizeTier(brief.tier) ?? brief.tier }, assumptions: brief.assumptions } : {}),
     ...(planFile?.plan ? { plan: planFile.plan } : {}),
     ...(summary?.units ? { units: summary.units } : {}),
     ...(review ? { review, findings: [...review.remaining, ...review.notes] } : {}),

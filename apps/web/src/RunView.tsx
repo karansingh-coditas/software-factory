@@ -86,7 +86,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
         <div className="facts">
           <span>Repo <b className="mono">{detail.source}</b></span>
           {detail.branch ? <span>Branch <b className="mono">{detail.branch}</b>{detail.baseBranch ? <> from <b className="mono">{detail.baseBranch}</b></> : null}</span> : null}
-          {detail.tier ? <span>Tier <b>{detail.tier}</b></span> : null}
+          {detail.tier ? <span className="tier" title={detail.tierInfo?.description}>Tier <b>{detail.tierInfo?.label ?? detail.tier}</b></span> : null}
           {detail.usage ? <span><b>{detail.usage.agentCalls}</b> agent calls · <b>{formatTokens(detail.usage.inputTokens + detail.usage.outputTokens)}</b> tokens</span> : null}
           {detail.durationMs ? <span><b>{Math.round(detail.durationMs / 1000)}s</b></span> : null}
           {detail.parentRunId ? <span>Follows <a href={`#/runs/${detail.parentRunId}`}>{detail.parentRunId}</a></span> : null}

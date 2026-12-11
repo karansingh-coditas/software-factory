@@ -1,7 +1,7 @@
 {
   "repo": "node-shop",
   "kind": "feature",
-  "tier": "M",
+  "tier": "moderate",
   "oracle": "node --test",
   "goldFiles": ["src/services/orderService.js", "src/http/handlers/orders.js", "src/app.js", "src/services/inventoryService.js"],
   "task": "Customers need to be able to cancel orders. Add POST /orders/:id/cancel. It cancels a placed order and returns 200 with the order (its status becomes 'cancelled'), puts the ordered quantities back in stock, and sends an 'order_cancelled' notification with the payload { orderId }. Cancelling an order that is already cancelled returns 409 with { error: 'Order already cancelled' }. An unknown order id returns 404 with { error: 'Order not found' }."

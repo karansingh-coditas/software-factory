@@ -43,7 +43,7 @@ npm run factory -- push <run>                             # type the branch name
 npm run factory -- runs                                   # list runs and their status
 ```
 
-- **Commit plan from snapshots** — one commit per work unit; review corrections are folded into the unit that owns the file; corrections to files no unit touched get a final commit; tiny units merge; tier S is one commit.
+- **Commit plan from snapshots** — one commit per work unit; review corrections are folded into the unit that owns the file; corrections to files no unit touched get a final commit; tiny units merge; a trivial or routine task is one commit.
 - **Exact composition** — each commit's tree is built from snapshot blobs with a private index (no patch replay). The last commit's tree must equal the reviewed tree, or nothing is committed.
 - **Commit Composer agent** writes messages in the repository's style (Conventional Commits detected from history), with a deterministic fallback. Accepted review findings are recorded in the last commit's body.
 - **Editable plan** — change subjects/bodies, merge adjacent commits. Reordering is refused (later units may depend on earlier ones).
@@ -53,16 +53,16 @@ npm run factory -- runs                                   # list runs and their 
 ## Phase 3 — planning, work units, review & correction
 
 ```
-TRIAGE → tier (max of agent + deterministic floor) → [EXPLORE] → PLAN (tier M+) →
+TRIAGE → tier (max of agent + deterministic floor) → [EXPLORE] → PLAN (moderate and up) →
   for each unit: context pack → IMPLEMENT → VALIDATE ─fail→ DIAGNOSE → FIX (≤3 attempts) → SNAPSHOT
   → REVIEW (per concern) ⇄ CORRECT (≤2 rounds) → HYGIENE → COMMIT
 ```
 
-- **Tiering** — Triage proposes a tier; deterministic signals (requirement count, files involved, new files, schema/API/auth keywords) set a floor. Tier S skips planning (one unit, no LLM call).
-- **Planner** — splits M/L/XL tasks into ordered work units with target files, dependencies and acceptance criteria. Plans are validated (unique ids, backward-only dependencies, existing targets, every requirement assigned, unit cap per tier); the agent must fix structural problems.
+- **Tiering** — Triage proposes a tier; deterministic signals (requirement count, files involved, new files, schema/API/auth keywords) set a floor. Tiers: **Trivial** (boilerplate, copy changes, minor config), **Routine** (well-defined tasks using existing patterns), **Moderate** (multi-file changes needing new logic or tests), **Complex** (cross-system integration, data migrations, tricky debugging), **Architectural** (high-risk system design, scaling bottlenecks, major refactors; split into milestones that need approval). Trivial and routine tasks skip planning (one unit, no LLM call).
+- **Planner** — splits moderate, complex and architectural tasks into ordered work units with target files, dependencies and acceptance criteria. Plans are validated (unique ids, backward-only dependencies, existing targets, every requirement assigned, unit cap per tier); the agent must fix structural problems.
 - **Units** — each unit gets its own context pack (its targets + files earlier units touched) and knows what earlier units did. Passing units are snapshotted on private refs (`refs/factory/<run>/U1…`) without moving the branch; a unit that fails beyond budget is rolled back to the last good snapshot and the run **escalates**.
 - **Failure Analyst** — before each fix attempt, turns raw test output into precise fix tasks.
-- **Reviewers** — read-only, one concern each (requirements with per-requirement coverage, correctness, conventions, tests; one combined pass for tier S). Blocking/major findings without a valid file reference are downgraded; uncovered requirements always become blocking findings.
+- **Reviewers** — read-only, one concern each (requirements with per-requirement coverage, correctness, conventions, tests; one combined pass for trivial and routine tasks). Blocking/major findings without a valid file reference are downgraded; uncovered requirements always become blocking findings.
 - **Correction** — blocking/major findings go to a fixer, then checks and re-review. A correction that breaks checks is rolled back. Blocking findings after the last round → escalate (nothing committed); remaining major findings are committed and recorded in the commit message.
 - Workspaces are cloned with `core.autocrlf=false`, so snapshots and diffs are byte-exact on every OS.
 

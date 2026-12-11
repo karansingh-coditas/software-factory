@@ -86,7 +86,7 @@ const PROBES: Probe[] = [
       });
       if (!out.ok) return failTrial(out);
       const v = out.value;
-      const ok = v.taskType === "feature" && v.requirements.length >= 1 && (v.tier === "S" || v.tier === "M");
+      const ok = v.taskType === "feature" && v.requirements.length >= 1 && (v.tier === "trivial" || v.tier === "routine" || v.tier === "moderate");
       return { passed: ok, detail: ok ? "valid brief" : `valid schema but implausible: taskType=${v.taskType} tier=${v.tier}`, usage: out.usage };
     },
   },

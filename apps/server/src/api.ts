@@ -37,6 +37,8 @@ export interface RunDetail extends RunListItem {
   running: boolean;
   error?: string;
   tier?: Tier;
+  /** Display name and meaning of the tier (shown on hover). */
+  tierInfo?: { label: string; description: string };
   brief?: TaskBrief;
   plan?: Plan;
   units?: UnitOutcome[];

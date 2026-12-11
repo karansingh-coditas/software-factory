@@ -6,8 +6,36 @@
  */
 import { Type, type Static } from "typebox";
 
-export const Tier = Type.Union([Type.Literal("S"), Type.Literal("M"), Type.Literal("L"), Type.Literal("XL")]);
+/**
+ * Task size, smallest first. It decides how much process a run gets: trivial and routine tasks are one
+ * unit with no planner and a single review pass; moderate and complex tasks are planned into units and
+ * reviewed per concern; architectural tasks are split into milestones that need human approval.
+ */
+export const TIERS = ["trivial", "routine", "moderate", "complex", "architectural"] as const;
+export const Tier = Type.Union([Type.Literal("trivial"), Type.Literal("routine"), Type.Literal("moderate"), Type.Literal("complex"), Type.Literal("architectural")]);
 export type Tier = Static<typeof Tier>;
+
+/** Display name and meaning of each tier (shown in the UI, and given to Triage to choose from). */
+export const TIER_INFO: Record<Tier, { label: string; description: string }> = {
+  trivial: { label: "Trivial", description: "Boilerplate, copy changes, or minor config updates." },
+  routine: { label: "Routine", description: "Well-defined tasks using existing patterns." },
+  moderate: { label: "Moderate", description: "Multi-file changes requiring new logic or tests." },
+  complex: { label: "Complex", description: "Cross-system integration, data migrations, or tricky debugging." },
+  architectural: { label: "Architectural", description: "High-risk system design, scaling bottlenecks, or major refactors." },
+};
+
+/** Tiers implemented as a single unit without a planning call. */
+export const isSingleUnitTier = (t: Tier) => t === "trivial" || t === "routine";
+
+/** Tier ids before the rename (S/M/L/XL), as stored by older runs. */
+const LEGACY_TIER: Record<string, Tier> = { S: "routine", M: "moderate", L: "complex", XL: "architectural" };
+
+/** A stored tier (current or legacy id) as a current one; undefined for anything else. */
+export function normalizeTier(t: unknown): Tier | undefined {
+  if (typeof t !== "string") return undefined;
+  if ((TIERS as readonly string[]).includes(t)) return t as Tier;
+  return LEGACY_TIER[t];
+}
 
 export const HumanQuestion = Type.Object({
   id: Type.String(),

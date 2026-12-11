@@ -1,5 +1,5 @@
 /**
- * Planner agent (BLUEPRINT §8.1): splits a tier M+ task into ordered work units. The plan is validated
+ * Planner agent (BLUEPRINT §8.1): splits a moderate-or-larger task into ordered work units. The plan is validated
  * deterministically; the agent must fix any structural problem before it is accepted.
  */
 import { existsSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Plan, type TaskBrief, type Tier, type WorkUnit } from "@factory/core";
 import type { AgentSpec } from "@factory/pi-runtime";
 
-export const MAX_UNITS: Record<Tier, number> = { S: 1, M: 5, L: 10, XL: 15 };
+export const MAX_UNITS: Record<Tier, number> = { trivial: 1, routine: 1, moderate: 5, complex: 10, architectural: 15 };
 
 export const PLANNER_SYSTEM_PROMPT = `You are the Planner agent of an autonomous software factory. You do not change code.
 
@@ -77,7 +77,7 @@ ${args.context}
 Plan the work units now (at most ${MAX_UNITS[args.tier]}).`;
 }
 
-/** Tier S: the brief becomes a single unit without an LLM call. */
+/** Trivial and routine tiers: the brief becomes a single unit without an LLM call. */
 export function singleUnitPlan(brief: TaskBrief, targetFiles: string[]): Plan {
   const unit: WorkUnit = {
     id: "U1",

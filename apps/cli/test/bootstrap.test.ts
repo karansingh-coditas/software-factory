@@ -13,7 +13,7 @@ const SLUG_BRIEF = {
   requirements: [{ id: "R1", text: "slugify('Hello World!') returns 'hello-world'", source: "user" }],
   assumptions: [],
   questions: [],
-  tier: "S",
+  tier: "routine",
   tierSignals: [],
   outOfScope: [],
 };

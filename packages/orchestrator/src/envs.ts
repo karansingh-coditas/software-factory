@@ -67,8 +67,14 @@ export function acquireProjectEnv(homeDir: string, source: string, runId: string
       rmSync(lockPath, { force: true });
       if (!tryCreateLock(lockPath, runId)) return fallback;
     }
+  } catch {
+    return fallback;
+  }
+  try {
     writeFileSync(join(dir, "meta.json"), JSON.stringify({ source, lastUsedAt: new Date().toISOString() }, null, 2) + "\n");
   } catch {
+    // We hold the lock but will not use the env: release it so later runs are not locked out.
+    try { if (readLock(lockPath)?.runId === runId) rmSync(lockPath, { force: true }); } catch { /* best effort */ }
     return fallback;
   }
   let released = false;

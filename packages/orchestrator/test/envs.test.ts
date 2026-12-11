@@ -58,6 +58,15 @@ describe("acquireProjectEnv", () => {
     writeFileSync(join(dir, ".lock"), JSON.stringify({ runId: "old", pid: 999999, at: Date.now() }));
     expect(acquireProjectEnv(home, src, "r1", join(home, "fb")).shared).toBe(true);
   });
+  it("removes its own lock when meta.json cannot be written", () => {
+    const src = "https://github.com/a/nometa";
+    const dir = join(home, "envs", envKey(src));
+    mkdirSync(join(dir, "meta.json"), { recursive: true }); // a directory: writing the file fails
+    const env = acquireProjectEnv(home, src, "r1", join(home, "fb"));
+    expect(env.shared).toBe(false);
+    expect(env.dir).toBe(join(home, "fb"));
+    expect(existsSync(join(dir, ".lock"))).toBe(false);
+  });
 });
 
 describe("pruneProjectEnvs", () => {

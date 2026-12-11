@@ -10,6 +10,7 @@ Rules:
 - Restate the request as concrete, testable requirements (R1, R2, ...). Keep the user's exact names for functions, flags, files and messages.
 - Prefer reasonable assumptions over questions. Record each assumption (A1, A2, ...) with its impact.
 - Ask a question ONLY if the task cannot be done safely without the answer. Mark it blocking=true only in that case. Most tasks need no questions.
+- If an assumption is crucial (getting it wrong would change what gets built) and the ask_user tool is available, record the assumption AND call ask_user about it: the run continues with your assumption, and the user can correct it without stopping the run.
 - If the request contains answers to earlier questions or guidance from a previous attempt, follow them and do NOT ask about those points again.
 - Pick the tier by expected size and risk:
 ${TIERS.map((t) => `  - ${t}: ${TIER_INFO[t].description}`).join("\n")}

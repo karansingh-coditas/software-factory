@@ -21,6 +21,8 @@ import { renderLessons, type LessonStore } from "./lessons.ts";
 import { WorkspaceRestoreError, withBaseTree, type Baseline } from "./baseline.ts";
 import { ChangeInbox, INTERRUPTED_NOTE, isSteerable, renderChanges, steerMessage, type ChangeRequest } from "./changes.ts";
 import type { TaskBrief } from "@factory/core";
+import type { ResolvedMcpServer } from "@factory/config";
+import { ASKING_RULES, createAskUserTool, DEFAULT_QUESTION_LIMITS, mayAsk, QuestionBoard } from "./questions.ts";
 
 export interface RunContext {
   opts: RunOptions;
@@ -48,6 +50,8 @@ export interface RunContext {
   progress: { done: number; total: number; current?: { id: string; title: string } };
   /** Observe every event the run emits (status reports). Returns an unsubscribe function. */
   onEvent(l: (e: RunEvent) => void): () => void;
+  /** Non-blocking questions agents ask (always present). */
+  questions: QuestionBoard;
   /** Mid-run change requests (always present; stays empty unless the caller passed an inbox). */
   changes: ChangeInbox;
   /** The current task brief (set by triage; replaced when a mid-run change is folded in). */
@@ -215,7 +219,19 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     ctx.emit({ type: "info", message: `installs/checks modify ${paths.length} file(s) on their own (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); they are kept out of the change` });
   };
 
+  const changes = opts.changes ?? new ChangeInbox();
   const observers = new Set<(e: RunEvent) => void>();
+  let mcpErrorsReported = false;
+  const mcpFor = (role: string): ResolvedMcpServer[] => {
+    const registry = opts.rt.mcp;
+    if (!registry) return [];
+    const { errors } = registry.all();
+    if (errors.length && !mcpErrorsReported) {
+      mcpErrorsReported = true;
+      for (const e of errors) ctx.emit({ type: "warn", message: `MCP: ${e} (that server is skipped)` });
+    }
+    return registry.forRole(role);
+  };
   const account = (role: string, out: AgentOutcome<unknown>) => {
     ctx.usage.agentCalls++;
     ctx.usage.inputTokens += out.usage.inputTokens;
@@ -248,7 +264,8 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     exec: { toolDir: join(runDir, "tools") },
     usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byRole: {} },
     currentStage: "prepare",
-    changes: opts.changes ?? new ChangeInbox(),
+    changes,
+    questions: opts.questions ?? new QuestionBoard(changes, opts.rt.config.questions ?? DEFAULT_QUESTION_LIMITS),
     correctionRounds: 0,
     unitsCommitted: 0,
     progress: { done: 0, total: 0 },
@@ -276,6 +293,10 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       const steerable = isSteerable(role);
       // Lessons describe the repository, not this run's requests: the curator never sees changes.
       const withChanges = role !== "curator";
+      // MCP servers the user connected for this role (the curator never gets any).
+      const mcp = role === "curator" ? [] : mcpFor(role);
+      // Roles that decide what gets built may ask the user (non-blocking) while the run takes changes.
+      const asking = mayAsk(role) && !ctx.questions.isClosed && ctx.questions.limits.perRun > 0 && ctx.questions.limits.perStep > 0;
       for (let restart = 0; ; restart++) {
         const shown = withChanges ? [...ctx.changes.all()] : [];
         const arrived: ChangeRequest[] = []; // changes that come in during this call
@@ -312,10 +333,11 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
             opts.rt,
             spec,
             {
-              prompt: `${restart ? INTERRUPTED_NOTE : ""}${prompt}${renderChanges(shown)}`,
+              prompt: `${restart ? INTERRUPTED_NOTE : ""}${prompt}${renderChanges(shown)}${renderMcpServers(mcp)}${asking ? ASKING_RULES : ""}`,
               workspaceDir: ws,
+              ...(mcp.length ? { mcp } : {}),
               sessionDir: sessions,
-              ...(customTools ? { customTools } : {}),
+              ...(customTools || asking ? { customTools: [...(customTools ?? []), ...(asking ? [createAskUserTool(ctx.questions, role)] : [])] } : {}),
               signal: callAbort.signal,
               ...(steering ? { steering } : {}),
             },
@@ -447,4 +469,18 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     },
   };
   return ctx;
+}
+
+/** Tells an agent which external (MCP) tools it has, and when to use them. Empty when none. */
+export function renderMcpServers(servers: readonly ResolvedMcpServer[]): string {
+  if (!servers.length) return "";
+  const lines = servers.map((s) => {
+    const about = typeof s.config.description === "string" && s.config.description.trim() ? `: ${s.config.description.trim()}` : "";
+    return `- ${s.name} (tools named mcp__${s.name.replace(/[^A-Za-z0-9_]/g, "_")}__…)${about}`;
+  });
+  return `
+
+## External tools (MCP servers connected by the user)
+${lines.join("\n")}
+Use them when the repository alone does not answer a question, e.g. to look up the documentation of a library or API you are not sure about. Prefer them over guessing.`;
 }

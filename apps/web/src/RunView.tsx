@@ -34,7 +34,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       (e) => {
         setEvents((prev) => [...prev, e]);
         // Stage completions (and change requests moving) change what the detail view shows; refresh at most once a second.
-        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end" || e.type === "change" || e.type === "report") {
+        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end" || e.type === "change" || e.type === "report" || e.type === "question") {
           window.clearTimeout(refreshTimer.current);
           refreshTimer.current = window.setTimeout(() => {
             void refresh();
@@ -120,9 +120,88 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       ) : null}
       {error ? <div className="error">{error}</div> : null}
 
+      <AskedQuestionsCard detail={detail} after={after} />
       <ChangeCard detail={detail} after={after} />
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
       <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
+    </div>
+  );
+}
+
+// ── Non-blocking questions agents asked ─────────────────────────────────────
+
+type AskedQuestion = NonNullable<RunDetail["askedQuestions"]>[number];
+
+/** Questions an agent asked without stopping the run: the run goes on with the recommended option. */
+function AskedQuestionsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+  const questions = detail.askedQuestions ?? [];
+  if (!questions.length) return null;
+  const open = questions.filter((q) => q.status === "open");
+  return (
+    <div className={`card ${open.length && detail.actions.answerQuestions ? "decision warn" : ""}`}>
+      <h2 style={{ marginTop: 0 }}>
+        {open.length && detail.actions.answerQuestions ? `❓ ${open.length} question${open.length === 1 ? "" : "s"} from the factory` : "Questions the factory asked"}
+      </h2>
+      {open.length && detail.actions.answerQuestions ? (
+        <p className="hint" style={{ marginTop: 0 }}>
+          The run did not stop: it is going with the recommended option. Answer only if that is wrong. A different answer reaches the run like a change request, and the plan is updated.
+        </p>
+      ) : null}
+      {questions.map((q) => <AskedQuestionItem key={q.id} q={q} detail={detail} after={after} />)}
+    </div>
+  );
+}
+
+function AskedQuestionItem({ q, detail, after }: { q: AskedQuestion; detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+  const [choice, setChoice] = useState(q.recommendedOptionId);
+  const [custom, setCustom] = useState("");
+  const { busy, error, run } = useAction();
+  const recommended = q.options.find((o) => o.id === q.recommendedOptionId);
+  const canAnswer = q.status === "open" && detail.actions.answerQuestions;
+  const outcome =
+    q.answer ? (q.answer.outcome === "kept_default" ? `Answered: ${q.answer.text}` : `Answered: ${q.answer.text}, sent to the run as change ${q.answer.changeId}`)
+    : q.status === "closed" ? `Not answered: the run went with "${recommended?.label}"`
+    : canAnswer ? null : `Open: the run is going with "${recommended?.label}"`;
+  return (
+    <div className="question">
+      <div className="row" style={{ gap: 8, alignItems: "baseline" }}>
+        <span className="mono hint">{q.id}</span>
+        <b className="grow">{q.question}</b>
+        <span className="pill" title={q.kind === "knowledge_gap" ? "The agent lacked knowledge it could not look up" : "Getting this wrong would change what gets built"}>
+          {q.kind === "knowledge_gap" ? "knowledge gap" : "crucial assumption"}
+        </span>
+      </div>
+      <div className="hint" style={{ margin: "4px 0 8px", whiteSpace: "pre-wrap" }}>{q.context} <span className="mono">({q.role})</span></div>
+      {canAnswer ? (
+        <>
+          {q.options.map((o) => (
+            <label className="option" key={o.id}>
+              <input type="radio" name={`${detail.runId}-${q.id}`} checked={choice === o.id} onChange={() => setChoice(o.id)} />
+              <span>
+                <b>{o.label}</b>{o.id === q.recommendedOptionId ? <span className="pill accent" style={{ marginLeft: 6 }}>going with this</span> : null}
+                <div className="hint">{o.tradeoffs}</div>
+              </span>
+            </label>
+          ))}
+          <label className="option">
+            <input type="radio" name={`${detail.runId}-${q.id}`} checked={choice === "__custom"} onChange={() => setChoice("__custom")} />
+            <span className="grow">
+              <b>Something else</b>
+              {choice === "__custom" ? <textarea style={{ marginTop: 6 }} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="Your answer" /> : null}
+            </span>
+          </label>
+          {error ? <div className="error">{error}</div> : null}
+          <button
+            className="btn primary"
+            disabled={busy || (choice === "__custom" && !custom.trim())}
+            onClick={() => void run(() => after(api.answerQuestion(detail.runId, q.id, choice === "__custom" ? { text: custom } : { optionId: choice })))}
+          >
+            {choice === q.recommendedOptionId ? "Confirm" : "Answer"}
+          </button>
+        </>
+      ) : (
+        <div className="hint">{outcome}</div>
+      )}
     </div>
   );
 }

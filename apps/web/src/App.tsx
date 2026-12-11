@@ -3,6 +3,7 @@ import { api, TOKEN, type RunListItem, type ServerInfo, type SourceInfo } from "
 import { StatusPill, timeAgo } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
 import { Metrics } from "./Metrics.tsx";
+import { McpPage, McpSummary } from "./Mcp.tsx";
 
 function useRoute(): [string, (r: string) => void] {
   const [route, setRoute] = useState(() => location.hash.replace(/^#/, "") || "/new");
@@ -94,6 +95,7 @@ export function App() {
           <div className="row" style={{ gap: 8 }}>
             <button className="btn primary" style={{ flex: 1 }} onClick={() => go("/new")}>+ New run</button>
             <button className={`btn ${route === "/metrics" ? "active" : ""}`} onClick={() => go("/metrics")}>Metrics</button>
+            <button className={`btn ${route === "/mcp" ? "active" : ""}`} onClick={() => go("/mcp")} title="MCP servers the agents can use">MCP</button>
           </div>
           <div className="segmented" role="tablist" style={{ marginTop: 10 }}>
             <button role="tab" aria-selected={view === "runs"} className={view === "runs" ? "active" : ""} onClick={() => setView("runs")}>
@@ -137,7 +139,7 @@ export function App() {
           </div>
         ) : null}
       </aside>
-      <main>{route === "/metrics" ? <Metrics onOpen={openRun} /> : runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
+      <main>{route === "/metrics" ? <Metrics onOpen={openRun} /> : route === "/mcp" ? <McpPage /> : runId ? <RunView key={runId} runId={runId} onNavigate={openRun} onChanged={loadRuns} archivedInList={archived.some((r) => r.runId === runId)} /> : <NewRun onStarted={(id) => { void loadRuns(); openRun(id); }} />}</main>
     </div>
   );
 }
@@ -265,6 +267,7 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
               </label>
             )}
             <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
+            <McpSummary />
             <label className="field">
               What should change?
               <textarea rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} autoFocus />

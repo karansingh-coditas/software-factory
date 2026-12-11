@@ -17,6 +17,8 @@ import { DEFAULT_PROTECTED_WRITE_PATHS } from "./policy.ts";
 import { redact } from "./redact.ts";
 import type { FactoryPiRuntime } from "./runtime.ts";
 import { createSubmitTool, SUBMIT_TOOL_NAME } from "./submit.ts";
+import { factoryMcpExtension, mcpToolPatterns } from "./mcp.ts";
+import type { ResolvedMcpServer } from "@factory/config";
 
 /** Pi built-in tools an agent may be granted. Shell tools are deliberately absent until sandbox_exec (P6). */
 export type BuiltinTool = "read" | "edit" | "write" | "grep" | "find" | "ls";
@@ -47,6 +49,8 @@ export interface InvokeInput {
   sessionDir?: string;
   /** Workspace-relative protected paths this invocation may nevertheless write. */
   writeExceptions?: readonly string[];
+  /** MCP servers this agent may use (secrets resolved); see mcp.ts. */
+  mcp?: readonly ResolvedMcpServer[];
   /** Extra factory tools for this invocation; they are added to the guard's allowlist. */
   customTools?: readonly CustomTool[];
   signal?: AbortSignal;
@@ -139,11 +143,14 @@ export async function invokeAgent<S extends TSchema>(
   });
 
   const extraTools = input.customTools ?? [];
-  const allowedTools = [...spec.tools, ...extraTools.map((t) => t.name), SUBMIT_TOOL_NAME];
+  const mcpServers = input.mcp ?? [];
+  const mcpTools = mcpToolPatterns(mcpServers);
+  const allowedTools = [...spec.tools, ...extraTools.map((t) => t.name), SUBMIT_TOOL_NAME, ...mcpTools.allow];
   const guard = createGuardExtension({
     policy: {
       workspaceDir: input.workspaceDir,
       allowedTools,
+      deniedTools: mcpTools.deny,
       protectedWritePaths: DEFAULT_PROTECTED_WRITE_PATHS,
       writeExceptions: input.writeExceptions ?? [],
     },
@@ -172,7 +179,7 @@ export async function invokeAgent<S extends TSchema>(
     noContextFiles: true,
     systemPrompt: spec.systemPrompt,
     appendSystemPrompt: [],
-    extensionFactories: [guard],
+    extensionFactories: [guard, ...(mcpServers.length ? [factoryMcpExtension(mcpServers)] : [])],
   });
   await resourceLoader.reload();
 
@@ -192,6 +199,8 @@ export async function invokeAgent<S extends TSchema>(
     sessionManager,
     settingsManager,
   });
+  // MCP servers connect on session_start (in the background; the first prompt waits for them).
+  if (mcpServers.length) await session.bindExtensions({});
 
   // Steering bookkeeping. A message counts as answered only when it reached the model before the result
   // that is finally returned was submitted; otherwise the agent is prompted again (below).

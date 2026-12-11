@@ -4,14 +4,15 @@
  *
  *   npm run web:build && npm run web:demo      → prints the URL
  *
- * Task markers steer the scripted model: [ask] raises a blocking question, [escalate] makes the
- * reviewer refuse, [multi] plans two units.
+ * Task markers steer the scripted model: [ask] raises a blocking question, [assume] makes triage ask a
+ * non-blocking question (the run goes on), [escalate] makes the reviewer refuse, [multi] plans two units.
+ * A test MCP server ("docs") is connected for the MCP servers page.
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "@factory/config";
+import { loadConfig, McpStore } from "@factory/config";
 import { approveCommits, grantPushApproval, loadRunState, pushRun } from "@factory/orchestrator";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
 import { startMockLlm, type MockTurn } from "../../../packages/pi-runtime/test/mock-llm.ts";
@@ -58,6 +59,23 @@ function brief(c: Conversation) {
 function script(c: Conversation): MockTurn {
   switch (c.role) {
     case "triage":
+      if (c.lastUser.includes("[assume]") && c.toolResults.length === 0) {
+        return {
+          toolCalls: [{
+            name: "ask_user",
+            args: {
+              question: "Should pct() show one decimal place for values that are not whole (12.5%), or round to whole percent (13%)?",
+              context: "Discount labels use pct(). Finance reports usually need one decimal; the shop's banners round today.",
+              kind: "crucial_assumption",
+              options: [
+                { id: "decimal", label: "One decimal when not whole (12.5%)", tradeoffs: "Matches finance; labels get slightly longer." },
+                { id: "round", label: "Round to whole percent (13%)", tradeoffs: "Matches today's banners; finance figures differ." },
+              ],
+              recommendedOptionId: "decimal",
+            },
+          }],
+        };
+      }
       return submit(brief(c));
     case "planner":
       return submit({
@@ -98,6 +116,8 @@ function script(c: Conversation): MockTurn {
 async function main() {
   const mock = await startMockLlm((req) => script(parse(req)));
   const home = process.env.DEMO_HOME ?? mkdtempSync(join(tmpdir(), "sf-demo-"));
+  // A connected MCP server for the MCP page (the factory's own test server).
+  new McpStore(join(home, "mcp.json")).put("docs", { command: process.execPath, args: [resolve(here, "../../../packages/pi-runtime/test/fixtures/mcp-test-server.mjs")], description: "Documentation of the libraries this project uses", agents: ["planner", "implementer"] });
   const rt = await createFactoryPiRuntime(loadConfig({ LLM_BASE_URL: mock.baseUrl, LLM_API_KEY: "demo-key-not-secret-0000", LLM_MODEL_ID: "scripted-demo-model", LLM_PROVIDER: "demo", FACTORY_HOME: home, LLM_RETRY_MAX: "0", FACTORY_SANDBOX: "host" }));
   const manager = new RunManager(rt, { maxConcurrent: 4, runDefaults: { maxReviewRounds: 1 } });
   const srv = await startServer({ manager, webDir: resolve(here, "../../web/dist"), port: Number(process.env.PORT ?? 4318) });
@@ -114,8 +134,9 @@ async function main() {
   const awaiting = await start("[multi] Add a pct/pad format helper module and an initials text helper (second copy for review).");
   const asking = await start("[ask] Customers need refunds for cancelled orders, with a refund notification.");
   const escalated = await start("[escalate] Add a pct() helper for discount labels.");
+  const assuming = await start("[assume] Add a pct() helper for the order summary.");
 
-  const ids = { pushed, awaiting, asking, escalated };
+  const ids = { pushed, awaiting, asking, escalated, assuming };
   writeFileSync(join(home, "demo.json"), JSON.stringify({ url: srv.url, repo, ids }, null, 2));
   console.log(JSON.stringify({ url: srv.url, home, ids }));
   console.log(`Demo UI: ${srv.url}   (scripted model; Ctrl+C to stop)`);

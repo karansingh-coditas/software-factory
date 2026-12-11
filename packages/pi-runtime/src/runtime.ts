@@ -6,6 +6,7 @@
  */
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { type FactoryConfig, writePiAgentDir, type PiAgentDirPaths } from "@factory/config";
+import { McpRegistry } from "./mcp.ts";
 
 export interface FactoryPiRuntime {
   config: FactoryConfig;
@@ -13,8 +14,10 @@ export interface FactoryPiRuntime {
   modelRuntime: ModelRuntime;
   /** Model for an agent role, honouring LLM_MODEL_ID_<ROLE> overrides. */
   modelFor(role: string): NonNullable<ReturnType<ModelRuntime["getModel"]>>;
-  /** Values that must never appear in tool output, logs, or events. */
+  /** Values that must never appear in tool output, logs, or events (MCP secrets are added as they resolve). */
   knownSecrets: readonly string[];
+  /** MCP servers the agents may use (see mcp.ts). */
+  mcp: McpRegistry;
 }
 
 export async function createFactoryPiRuntime(config: FactoryConfig): Promise<FactoryPiRuntime> {
@@ -35,5 +38,7 @@ export async function createFactoryPiRuntime(config: FactoryConfig): Promise<Fac
   };
   modelFor("default"); // fail fast on a broken config
 
-  return { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey, ...(config.secretKey ? [config.secretKey] : [])] };
+  const rt: FactoryPiRuntime = { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey, ...(config.secretKey ? [config.secretKey] : [])], mcp: undefined as unknown as McpRegistry };
+  rt.mcp = new McpRegistry(rt);
+  return rt;
 }

@@ -171,6 +171,12 @@ function describe(e: StreamEvent, detailed: boolean): Line | undefined {
       }
       return undefined;
     }
+    case "question": {
+      const q = e.question as { id: string; question: string; role: string; answer?: { text: string; outcome: string } };
+      const action = String(e.action);
+      const text = action === "asked" ? `${q.role} asked ${q.id} (not waiting): ${q.question}` : action === "answered" ? `${q.id} answered: ${q.answer?.text ?? ""}${q.answer?.outcome === "sent_as_change" ? " (sent to the run as a change)" : ""}` : `${q.id} closed: the recommended option stands`;
+      return { cls: "change", text: `  ❓ ${text}` };
+    }
     case "report": {
       const r = e.report as { text: string; final?: boolean };
       return { cls: "change", text: `  📋 ${r.final ? "final status report" : "status report"} (see the Status tab): ${r.text.split("\n").slice(1, 3).join(" · ")}` };

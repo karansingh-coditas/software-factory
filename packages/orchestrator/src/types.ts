@@ -22,6 +22,8 @@ export type RunEvent =
    * A mid-run change request moved: received, steered into / interrupting a running agent, delivered
    * (an agent took it into account), applied (brief and remaining plan updated), or rejected.
    */
+  /** A non-blocking question an agent asked, answered or that closed with its default (questions.ts). */
+  | { type: "question"; question: import("./questions.ts").RunQuestion; action: "asked" | "answered" | "closed" }
   /** A periodic status report (see report.ts). */
   | { type: "report"; report: import("./report.ts").StatusReport }
   | { type: "change"; change: import("./changes.ts").ChangeRequest; action: "received" | "steering" | "interrupting" | "delivered" | "applied" | "rejected"; detail?: string };
@@ -95,6 +97,8 @@ export interface RunResult {
   questions?: TaskBrief["questions"];
   /** Change requests the user sent while the run was in progress. */
   changes?: import("./changes.ts").ChangeRequest[];
+  /** Non-blocking questions agents asked during the run (blocking ones are in `questions`). */
+  askedQuestions?: import("./questions.ts").RunQuestion[];
   error?: string;
   usage: RunUsage;
   durationMs: number;
@@ -178,6 +182,8 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** Milliseconds between status reports (default: FACTORY_REPORT_EVERY_MIN; 0 = final report only). */
   reportEveryMs?: number;
+  /** Non-blocking questions of this run (the server keeps one per active run; must use `changes`). */
+  questions?: import("./questions.ts").QuestionBoard;
   /** Where mid-run change requests arrive (the server keeps one per active run). */
   changes?: import("./changes.ts").ChangeInbox;
 }

@@ -68,6 +68,15 @@ export interface FactoryConfig {
   llm: LlmConfig;
   security: SecurityConfig;
   reports: ReportsConfig;
+  /** Non-blocking questions agents may ask (FACTORY_QUESTIONS_PER_STEP / _PER_RUN; 0 turns asking off). */
+  questions: { perStep: number; perRun: number };
+  /** MCP servers file (FACTORY_MCP_CONFIG, default <FACTORY_HOME>/mcp.json); see mcp.ts. */
+  mcpConfigPath: string;
+  /**
+   * Values from .env, for `${VAR}` references in the MCP config only. Memory only, like the LLM key;
+   * never put into process.env (agent tools inherit it).
+   */
+  envVars: Record<string, string>;
   /** Non-fatal configuration concerns, shown to the user. */
   warnings: string[];
   /** Root directory for factory state (generated Pi agent dir, runs, caches). */
@@ -268,8 +277,11 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
     },
     security,
     reports,
+    questions: { perStep: int("FACTORY_QUESTIONS_PER_STEP", 2, 0), perRun: int("FACTORY_QUESTIONS_PER_RUN", 8, 0) },
     warnings,
     homeDir: env.FACTORY_HOME?.trim() || `${cwd}/.factory`,
+    mcpConfigPath: env.FACTORY_MCP_CONFIG?.trim() || `${env.FACTORY_HOME?.trim() || `${cwd}/.factory`}/mcp.json`,
+    envVars: Object.fromEntries(Object.entries(env).filter(([k]) => k !== "LLM_API_KEY" && k !== "FACTORY_SECRET_KEY")),
     ...(env.FACTORY_SECRET_KEY?.trim() ? { secretKey: env.FACTORY_SECRET_KEY.trim() } : {}),
   };
 }

@@ -2,7 +2,7 @@
  * API contract shared by the server and the web UI (the UI imports these types only).
  */
 import type { HumanQuestion, Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
-import type { ChangeRequest, ChangeStatus, CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, SourceInfo, StatusReport, UnitOutcome } from "@factory/orchestrator";
+import type { ChangeRequest, ChangeStatus, CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, RunQuestion, SourceInfo, StatusReport, UnitOutcome } from "@factory/orchestrator";
 
 /** A mid-run change request as the UI shows it. */
 export type ChangeView = ChangeRequest & { status: ChangeStatus };
@@ -47,12 +47,16 @@ export interface RunDetail extends RunListItem {
   commitPlan?: CommitPlan;
   /** Change requests sent while the run was in progress. */
   changes?: ChangeView[];
+  /** Non-blocking questions agents asked (answer them while the run works). */
+  askedQuestions?: RunQuestion[];
   /** Status reports written every few minutes (FACTORY_REPORT_EVERY_MIN) and at the end, oldest first. */
   reports?: StatusReport[];
   /** The run's state allows these actions now. */
   actions: {
     /** Running and still taking change requests (until final checks and commit preparation). */
     change: boolean;
+    /** Running and its open questions can still be answered. */
+    answerQuestions: boolean;
     answer: boolean;
     accept: boolean;
     retry: boolean;
@@ -93,4 +97,38 @@ export interface ServerInfo {
   sandbox: "container" | "host" | "refuse";
   /** Untrusted remote sources are refused on the host unless the user ticks "trust". */
   untrustedPolicy: "refuse" | "allow";
+}
+
+/** GET /mcp: the MCP servers agents may use (secrets masked). */
+export interface McpOverview {
+  configPath: string;
+  /** FACTORY_SECRET_KEY is set: literal tokens can be stored (encrypted). */
+  canEncrypt: boolean;
+  roles: string[];
+  defaultAgents: string[];
+  defaultDeny: string[];
+  /** Send this as a value to keep a stored secret unchanged. */
+  keepSecret: string;
+  servers: McpServerView[];
+}
+
+export interface McpServerView {
+  name: string;
+  kind: "local" | "remote";
+  /** Command line, or URL. */
+  target: string;
+  /** Stored settings, secrets masked as "••••••". */
+  spec: import("@factory/config").McpServerSpec;
+  enabled: boolean;
+  agents: string[];
+  allow: string[];
+  deny: string[];
+  description?: string;
+  /** A remote server without an Authorization header: sign in with OAuth. */
+  oauth: boolean;
+  signingIn: boolean;
+  /** Last connection test (this server process). */
+  status?: { ok: boolean; state: string; tools: string[]; error?: string; at: string };
+  /** Why agents cannot use it now (e.g. a ${VAR} that is not set). */
+  problem?: string;
 }

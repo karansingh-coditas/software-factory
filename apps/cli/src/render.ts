@@ -50,6 +50,15 @@ export function renderEvent(e: RunEvent, indent = ""): string | undefined {
     }
     case "rate_limited":
       return `${indent}  ⏳ ${e.role} rate limited — waiting ${Math.round(e.waitMs / 1000)}s (retry ${e.attempt})`;
+    case "question": {
+      const q = e.question;
+      if (e.action === "asked") {
+        const opts = q.options.map((o) => `${o.id}: ${o.label}${o.id === q.recommendedOptionId ? " (going with this)" : ""}`).join("  |  ");
+        return `${indent}  ❓ ${q.id} from ${q.role} (the run does not wait): ${q.question}\n${indent}     ${q.context}\n${indent}     ${opts}\n${indent}     answer: ?${q.id} <option or text>`;
+      }
+      if (e.action === "answered") return `${indent}  ❓ ${q.id} answered: ${q.answer?.text ?? ""}`;
+      return `${indent}  ❓ ${q.id} closed: the recommended option stands`;
+    }
     case "report":
       return `\n${e.report.text.split("\n").map((l) => `${indent}  │ ${l}`).join("\n")}\n`;
     case "change":

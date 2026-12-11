@@ -6,3 +6,5 @@ export * from "./runtime.ts";
 export * from "./invoke.ts";
 export * from "./errors.ts";
 export * from "./retry.ts";
+export * from "./mcp.ts";
+export * from "./mcp-cli.ts";

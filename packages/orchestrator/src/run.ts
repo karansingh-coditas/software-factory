@@ -68,6 +68,7 @@ export * from "./commitplan.ts";
 export * from "./commits.ts";
 export * from "./push.ts";
 export * from "./changes.ts";
+export * from "./questions.ts";
 export { renderStatusReport, ReportState, teamName, type StatusReport } from "./report.ts";
 export { MAX_CHANGE_CYCLES, CHANGES_CLOSED } from "./replan.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
@@ -91,6 +92,12 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     } catch { /* emit never blocks a submission */ }
   });
   const stopUpdating = ctx.changes.onUpdate(persistChanges);
+  const stopQuestions = ctx.questions.onChange((q, action) => {
+    try {
+      ctx.save("questions.json", ctx.questions.all());
+      ctx.emit({ type: "question", question: q, action });
+    } catch { /* never blocks an agent or an answer */ }
+  });
   // Status reports every few minutes (FACTORY_REPORT_EVERY_MIN), and one when the run ends.
   const reportCfg = opts.rt.config.reports;
   const reporter = new StatusReporter(ctx, {
@@ -104,12 +111,15 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
   } finally {
     reporter.stop();
     ctx.changes.close("The run has finished. Send this as guidance for a follow-up run instead.");
+    ctx.questions.close();
+    stopQuestions();
     stopReceiving();
     stopUpdating();
     ctx.projectEnv?.release();
   }
-  if (ctx.changes.all().length) {
-    result.changes = [...ctx.changes.all()];
+  if (ctx.questions.all().length) result.askedQuestions = [...ctx.questions.all()];
+  if (ctx.changes.all().length || ctx.questions.all().length) {
+    if (ctx.changes.all().length) result.changes = [...ctx.changes.all()];
     const late = ctx.changes.unapplied();
     if (late.length && !["cancelled", "failed"].includes(result.status)) {
       ctx.emit({ type: "warn", message: `change request(s) ${late.map((c) => c.id).join(", ")} were not fully applied before the run ended; every agent after their arrival saw them, but the plan was not re-made for them` });
@@ -445,9 +455,13 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
         save("review_summary.json", result.review);
         needsReview = !!rev.superseded;
       }
-      if (ctx.changes.closeIfSettled(CHANGES_CLOSED)) break;
+      if (ctx.changes.closeIfSettled(CHANGES_CLOSED)) {
+        ctx.questions.close(); // answers could no longer change anything: the recommendations stand
+        break;
+      }
       if (cycle >= MAX_CHANGE_CYCLES) {
         ctx.changes.close(CHANGES_CLOSED);
+        ctx.questions.close();
         emit({ type: "warn", message: `change request(s) ${ctx.changes.unapplied().map((c) => c.id).join(", ")} came in after ${MAX_CHANGE_CYCLES} rounds of changes and were not folded in; send them as guidance for a follow-up run` });
         break;
       }

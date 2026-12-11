@@ -88,6 +88,14 @@ export async function pullRequestContent(state: RunState): Promise<{ title: stri
   if (state.escalation?.acceptedBy) lines.push(`> **Accepted with open review findings** by ${state.escalation.acceptedBy}: ${state.escalation.reason}`, "");
   if (notes.length) lines.push("### Review notes", "", ...notes.slice(0, 10).map((f) => `- (${f.severity}, ${f.concern}) ${f.file ? `\`${f.file}\`: ` : ""}${f.problem}`), "");
   if (state.brief.assumptions.length) lines.push("### Assumptions", "", ...state.brief.assumptions.map((a) => `- (${a.impact}) ${a.text}`), "");
+  const asked = summary?.askedQuestions ?? [];
+  if (asked.length) {
+    lines.push("### Questions the factory asked", "", ...asked.map((q) => {
+      const rec = q.options.find((o) => o.id === q.recommendedOptionId)?.label ?? q.recommendedOptionId;
+      const outcome = q.answer ? (q.answer.outcome === "kept_default" ? `answered: ${q.answer.text}` : `answered: ${q.answer.text} (applied as change ${q.answer.changeId})`) : `not answered; went with: ${rec}`;
+      return `- ${q.question} — ${outcome}`;
+    }), "");
+  }
   lines.push("---", `Created by AI Software Factory (run \`${state.runId}\`); reviewed, validated and approved before push.`);
   return { title, body: lines.join("\n") };
 }

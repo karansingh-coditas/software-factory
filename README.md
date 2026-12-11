@@ -29,8 +29,20 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   - *Interrupt & apply now*: stops the current step and restarts it with your change. Edits already made are kept, and the restarted agent is told to check them.
 
   Either way, at the next safe point (before each work unit, before and during review) the factory re-triages and re-plans the remaining work. That can add units, drop units, or change finished work. Reviewers check against the updated requirements, and every later agent sees all your changes. Changes are accepted until final checks and commit preparation begin; after that, use a follow-up run. API: `POST /api/runs/:id/changes {"text", "mode": "steer"|"interrupt"}`. CLI: while `factory run` is running in a terminal, type a line and press Enter (start it with `!` to interrupt).
+- **Questions that don't stop the run**: in any phase (triage, explore, plan, re-plan, implement, failure diagnosis), an agent may ask you something, but only when an assumption is crucial (getting it wrong changes what gets built) or it has a real knowledge gap. The run keeps going with the agent's recommended option.
+  - Answer from the *Questions* card on the run page, or in the CLI with `?Q2 <answer>`.
+  - Choosing the recommendation just records it; any other answer reaches the run as a change request, so the requirements and remaining plan are updated.
+  - Unanswered questions close with the recommendation when the run finishes, and are listed in the pull request.
+  - Limits: `FACTORY_QUESTIONS_PER_STEP` (2) and `FACTORY_QUESTIONS_PER_RUN` (8); `0` turns asking off.
+- **MCP servers**, connected the way you do in Claude Code. Open **MCP** in the sidebar to add a local command, a remote URL, or paste the `mcpServers` JSON from Claude Code or Cursor, then **Test** the connection or **Sign in** (OAuth).
+  - Each server goes only to the agents you tick. The default is triage, explorer, planner, re-planner and implementer; reviewers, the failure analyst and the commit-message writer are opt-in.
+  - Tools named like delete, drop or remove are never offered (editable allow/deny patterns).
+  - Tokens: `${VAR}` reads `.env`; a pasted token is stored encrypted with `FACTORY_SECRET_KEY` and redacted from all output.
+  - The config is the factory's own (`FACTORY_MCP_CONFIG`, default `.factory/mcp.json`); a repository can never add servers.
+  - The Start-a-run page lists the connected servers.
+  - CLI: `factory mcp add <name> -- <command>`, `factory mcp add <name> --url <url>`, `add-json`, `list`, `test`, `login`, `agents`, `enable`/`disable`, `remove`.
 - **Decide** where the factory needs a human:
-  - *Questions* — pick an option (the recommended one is preselected) or write your own answer; a follow-up run starts with the answers.
+  - *Blocking questions* (only at triage, when the task cannot be done safely without an answer): pick an option (the recommended one is preselected) or write your own answer; a follow-up run starts with the answers.
   - *Escalations* — accept the change as-is (blocking findings stay recorded in the commit message), or retry with guidance.
   - *Commit plan* — edit subjects/bodies, merge commits, approve.
   - *Push* — type the branch name to confirm.

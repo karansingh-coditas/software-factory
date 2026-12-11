@@ -46,7 +46,9 @@ export async function refreshBrief(ctx: RunContext, task: string): Promise<TaskB
   const nb = out.value;
   const assumed = nb.questions.map((q, i) => {
     const pick = q.options.find((o) => o.id === q.recommendedOptionId) ?? q.options[0];
-    return { id: `A${nb.assumptions.length + i + 1}`, text: `${q.question} → assumed: ${pick?.label ?? "the most conservative option"} (asked mid-run; send a change to override)`, impact: "medium" as const };
+    // Still ask, without stopping: the user can answer and the change flows back in.
+    if (pick) ctx.questions.ask("triage", { question: q.question, context: q.context, kind: "crucial_assumption", options: q.options, recommendedOptionId: pick.id }, 0);
+    return { id: `A${nb.assumptions.length + i + 1}`, text: `${q.question} → assumed: ${pick?.label ?? "the most conservative option"} (asked mid-run without stopping; answer it to override)`, impact: "medium" as const };
   });
   const brief: TaskBrief = { ...nb, tier: maxTier(old.tier, nb.tier), questions: [], assumptions: [...nb.assumptions, ...assumed] };
   ctx.brief = brief;

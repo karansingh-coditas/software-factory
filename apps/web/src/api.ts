@@ -1,7 +1,9 @@
 /** Typed client for the factory server. The session token comes from the served page. */
-import type { RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse } from "../../server/src/api.ts";
+import type { McpOverview, McpServerView, RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse } from "../../server/src/api.ts";
 
-export type { RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse };
+export type { McpOverview, McpServerView, RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse };
+export type McpSpec = McpServerView["spec"];
+const srv = (name: string) => `/mcp/servers/${encodeURIComponent(name)}`;
 
 const metaToken = document.querySelector<HTMLMetaElement>('meta[name="factory-token"]')?.content ?? "";
 // In `vite dev` the page is not served by the factory; allow ?token=... in the URL instead.
@@ -42,6 +44,8 @@ export const api = {
   start: (repo: string, task: string, trusted = false, branch?: string) =>
     call<{ runId: string }>("POST", "/runs", { repo, task, trusted, ...(branch ? { branch } : {}) }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
+  /** Answer a non-blocking question of a running run (an option id, or free text). */
+  answerQuestion: (id: string, questionId: string, answer: { optionId?: string; text?: string }) => call<unknown>("POST", `/runs/${id}/questions`, { questionId, ...answer }),
   /** Change what a running run is doing: "steer" reaches the agent after its current step; "interrupt" restarts that step. */
   requestChange: (id: string, text: string, mode: "steer" | "interrupt") => call<{ id: string }>("POST", `/runs/${id}/changes`, { text, mode }),
   answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),
@@ -50,6 +54,14 @@ export const api = {
   editCommits: (id: string, commits: { id: string; subject: string; body: string }[]) => call<unknown>("PUT", `/runs/${id}/commit-plan`, { commits }),
   mergeCommit: (id: string, commitId: string) => call<unknown>("POST", `/runs/${id}/commit-plan/merge`, { id: commitId }),
   approve: (id: string) => call<RunDetail>("POST", `/runs/${id}/approve`),
+  // ── MCP servers ──
+  mcp: () => call<McpOverview>("GET", "/mcp"),
+  mcpPut: (name: string, spec: McpSpec) => call<McpOverview>("PUT", srv(name), { spec }),
+  mcpPatch: (name: string, change: { enabled?: boolean; agents?: string[]; tools?: { allow?: string[]; deny?: string[] } }) => call<McpOverview>("PATCH", srv(name), change),
+  mcpRemove: (name: string) => call<McpOverview>("DELETE", srv(name)),
+  mcpImport: (json: string, name?: string) => call<{ names: string[]; overview: McpOverview }>("POST", "/mcp/import", { json, ...(name ? { name } : {}) }),
+  mcpTest: (name: string) => call<McpOverview>("POST", `${srv(name)}/test`),
+  mcpLogin: (name: string) => call<{ url?: string; overview: McpOverview }>("POST", `${srv(name)}/login`),
   push: (id: string, confirmBranch: string) => call<{ output: string; detail: RunDetail }>("POST", `/runs/${id}/push`, { confirmBranch }),
 };
 

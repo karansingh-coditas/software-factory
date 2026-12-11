@@ -14,7 +14,7 @@ import { parseArgs } from "node:util";
 import { ConfigError, loadConfig, readEnvFile, writePiAgentDir } from "@factory/config";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
 import { createInterface } from "node:readline";
-import { ChangeInbox, findRunDir, runTask, taskWithAnswers, type RunMeta, type RunResult } from "@factory/orchestrator";
+import { ChangeInbox, QuestionBoard, findRunDir, runTask, taskWithAnswers, type RunMeta, type RunResult } from "@factory/orchestrator";
 import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
@@ -22,6 +22,7 @@ import { renderEvent, renderResult } from "./render.ts";
 import { cmdApprove, cmdArchive, cmdCommits, cmdDelete, cmdPullRequest, cmdPush, cmdRuns } from "./commits-cli.ts";
 import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
 import { cmdLessons } from "./lessons-cli.ts";
+import { cmdMcp } from "./mcp-cli.ts";
 import { cmdStats } from "./stats-cli.ts";
 import { RunManager } from "../../server/src/manager.ts";
 import { startServer } from "../../server/src/server.ts";
@@ -64,6 +65,12 @@ const USAGE = `Usage:
     factory lessons [--repo <url|path>]                  what the factory learned about each repository
     factory lessons forget <lesson-id>                   delete a lesson
 
+  MCP servers (tools the agents may use, connected like Claude Code's)
+    factory mcp list | test [<name>] | login <name>
+    factory mcp add <name> [-e KEY=value]... [--agents a,b] -- <command> [args...]
+    factory mcp add <name> --url <url> [-H "Name: value"]... [--agents a,b]
+    factory mcp add-json <name|-> '<json>' | remove <name> | enable <name> | disable <name> | agents <name> <a,b>
+
   Security
     factory sandbox                                      where repository scripts run, and why
     factory credentials [list]                           stored (encrypted) Git tokens
@@ -83,6 +90,16 @@ const USAGE = `Usage:
   Probes: ${PROBE_IDS.join(", ")}`;
 
 async function main(argv: string[]): Promise<number> {
+  // `factory mcp …` takes `claude mcp`-style options (-e, -H, -- command); only --env <path> is shared.
+  if (argv[0] === "mcp") {
+    const rest = [...argv.slice(1)];
+    // --env <path> is the factory's .env, but only before "--" (after it, arguments belong to the server).
+    const dashDash = rest.includes("--") ? rest.indexOf("--") : rest.length;
+    const at = rest.indexOf("--env");
+    const envFile = at >= 0 && at < dashDash ? rest.splice(at, 2)[1] : undefined;
+    const config = loadConfig(readEnvFile(resolve(envFile ?? ".env")));
+    return cmdMcp(await createFactoryPiRuntime(config), rest);
+  }
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -146,10 +163,22 @@ async function main(argv: string[]): Promise<number> {
       // In a terminal, typing changes the run while it works: a line is a change request the running agent
       // sees after its current step; a line starting with "!" interrupts that step and restarts it.
       const changes = new ChangeInbox();
+      const questions = new QuestionBoard(changes, config.questions);
       const typing = process.stdin.isTTY ? createInterface({ input: process.stdin, terminal: false }) : undefined;
       if (typing) {
-        console.log("Type a change and press Enter to send it to the run (start with ! to interrupt the current step).\n");
+        console.log("Type a change and press Enter to send it to the run (start with ! to interrupt the current step).");
+        console.log("Answer a question with ?Q2 <option id or your answer>.\n");
         typing.on("line", (line) => {
+          const answer = /^\s*\?\s*(Q\d+)\s+(.+)$/i.exec(line);
+          if (answer) {
+            try {
+              const q = questions.answer(answer[1]!.toUpperCase(), { text: answer[2]! }, "cli");
+              console.log(`  ❓ ${q.id}: ${q.answer?.outcome === "sent_as_change" ? `sent to the run as change ${q.answer.changeId}` : "confirmed; the run keeps going with it"}`);
+            } catch (err) {
+              console.log(`  ❓ not answered: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            return;
+          }
           const interrupt = line.trimStart().startsWith("!");
           const text = interrupt ? line.trimStart().slice(1) : line;
           if (!text.trim()) return;
@@ -162,6 +191,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const result = await runTask({
         changes,
+        questions,
         source,
         ...(values.branch ? { baseBranch: values.branch } : {}),
         task,

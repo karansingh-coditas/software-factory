@@ -266,6 +266,43 @@ describe("web server API", { timeout: 180_000 }, () => {
     expect(late.json.error).toMatch(/follow-up run/);
   });
 
+  it("answers a non-blocking question of a running run; refuses once the run has ended", async () => {
+    const ask = {
+      question: "Strip leading hyphens too?",
+      context: "Only trailing ones are mentioned.",
+      kind: "crucial_assumption",
+      options: [{ id: "both", label: "Both", tradeoffs: "-" }, { id: "trailing", label: "Only trailing", tradeoffs: "-" }],
+      recommendedOptionId: "both",
+    };
+    let reads = 0;
+    const { api, finish, source } = await boot((c) => {
+      if (c.role === "triage") return c.toolResults.length === 0 ? { toolCalls: [{ name: "ask_user", args: ask }] } : submit(BRIEF);
+      if (c.role === "replanner") return submit({ approach: "Fix slugify.", units: [], notes: "" });
+      const users = c.req.body.messages.filter((m) => m.role === "user").map((m) => JSON.stringify(m.content)).join("\n");
+      if (c.role === "implementer" && !users.includes("Answer to Q1")) {
+        reads++;
+        return { toolCalls: [{ name: "read", args: { path: "README.md" } }] }; // busy until the answer arrives
+      }
+      return goodImplementer(c);
+    });
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    while (reads === 0) await new Promise((r) => setTimeout(r, 50));
+
+    const live = (await api<RunDetail>("GET", `/runs/${runId}`)).json;
+    expect(live.actions.answerQuestions).toBe(true);
+    expect(live.askedQuestions?.[0]).toMatchObject({ id: "Q1", status: "open", role: "triage" });
+    expect((await api("POST", `/runs/${runId}/questions`, { questionId: "Q1", optionId: "nope" })).status).toBe(409);
+    const answered = await api<{ answer: { outcome: string; changeId: string } }>("POST", `/runs/${runId}/questions`, { questionId: "Q1", optionId: "trailing" });
+    expect(answered.status).toBe(200);
+    expect(answered.json.answer).toMatchObject({ outcome: "sent_as_change", changeId: "C1" });
+
+    const done = await finish(runId);
+    expect(done.status).toBe("awaiting_approval");
+    expect(done.actions.answerQuestions).toBe(false);
+    expect(done.askedQuestions?.[0]).toMatchObject({ status: "answered", answer: { optionId: "trailing" } });
+    expect((await api("POST", `/runs/${runId}/questions`, { questionId: "Q1", optionId: "both" })).status).toBe(409);
+  });
+
   it("cancels a running run at the next stage boundary", async () => {
     let reads = 0;
     const { api, manager, source } = await boot((c) => {

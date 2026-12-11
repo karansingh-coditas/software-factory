@@ -7,6 +7,7 @@
  *   - every /api request needs the per-process session token (header X-Factory-Token, or ?token= for
  *     EventSource). The token is injected into the served page; other origins cannot read it.
  */
+import { createMcpApi } from "./mcp.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -118,6 +119,7 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
   const homeDir = manager.homeDir;
   const webDir = opts.webDir && existsSync(join(opts.webDir, "index.html")) ? resolve(opts.webDir) : undefined;
   void purgeTrash(homeDir); // leftovers of deletions interrupted by a previous shutdown
+  const mcpApi = createMcpApi(manager.runtime);
 
   const runDirOf = (id: string) => {
     if (!/^[\w-]+$/.test(id)) throw new HttpError(400, "Invalid run id");
@@ -157,6 +159,9 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       const text = buf.length > max ? `… (first ${buf.length - max} bytes omitted)\n${buf.subarray(buf.length - max).toString("utf8")}` : buf.toString("utf8");
       return send(res, 200, text, "text/plain; charset=utf-8");
     }
+
+    const mcp = await mcpApi(method, parts, () => readBody(req));
+    if (mcp) return send(res, mcp.status, mcp.body);
 
     switch (route) {
       case "GET /info": {
@@ -226,6 +231,12 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         if (mode !== "steer" && mode !== "interrupt") throw new HttpError(400, 'mode must be "steer" or "interrupt"');
         const change = manager.requestChange(id, str(body.text, "text"), { mode, actor: WEB_ACTOR() });
         return send(res, 202, change);
+      }
+      case "POST /runs/:id/questions": {
+        // Answer a non-blocking question: { questionId, optionId? , text? }.
+        const body = await readBody(req);
+        const q = manager.answerQuestion(id, str(body.questionId, "questionId"), { ...(optStr(body.optionId, "optionId") ? { optionId: optStr(body.optionId, "optionId")! } : {}), ...(optStr(body.text, "text") ? { text: optStr(body.text, "text")! } : {}) }, WEB_ACTOR());
+        return send(res, 200, q);
       }
       case "POST /runs/:id/cancel":
         if (!manager.cancel(id)) throw new HttpError(409, "Run is not running");

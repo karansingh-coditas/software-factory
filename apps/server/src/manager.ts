@@ -4,7 +4,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { ChangeInbox, ChangeRejected, newRunId, runTask, type ChangeMode, type ChangeRequest, type RunEvent, type RunOptions, type RunResult, type Stage } from "@factory/orchestrator";
+import { ChangeInbox, ChangeRejected, QuestionBoard, QuestionRejected, type RunQuestion, newRunId, runTask, type ChangeMode, type ChangeRequest, type RunEvent, type RunOptions, type RunResult, type Stage } from "@factory/orchestrator";
 import type { FactoryPiRuntime } from "@factory/pi-runtime";
 
 /** Everything the UI streams: orchestrator events plus the server's own end-of-run marker. */
@@ -13,6 +13,7 @@ export type StreamEvent = (RunEvent | { type: "run_end"; status: string; error?:
 interface ActiveRun {
   controller: AbortController;
   changes: ChangeInbox;
+  questions: QuestionBoard;
   events: StreamEvent[];
   listeners: Set<(e: StreamEvent) => void>;
   stage: Stage | undefined;
@@ -44,6 +45,11 @@ export class RunManager {
     return this.rt.config;
   }
 
+  /** The Pi runtime (MCP servers, model). */
+  get runtime(): FactoryPiRuntime {
+    return this.rt;
+  }
+
   get homeDir(): string {
     return this.rt.config.homeDir;
   }
@@ -73,7 +79,8 @@ export class RunManager {
     if (this.active.size >= max) throw new HttpError(429, `At most ${max} runs can execute at once; wait for one to finish.`);
     const runId = newRunId();
     const controller = new AbortController();
-    const run: ActiveRun = { controller, changes: new ChangeInbox(), events: [], listeners: new Set(), stage: undefined, done: Promise.resolve(undefined as never) };
+    const changes = new ChangeInbox();
+    const run: ActiveRun = { controller, changes, questions: new QuestionBoard(changes, this.rt.config.questions), events: [], listeners: new Set(), stage: undefined, done: Promise.resolve(undefined as never) };
     this.active.set(runId, run);
     const runDir = join(this.homeDir, "runs", runId);
 
@@ -93,6 +100,7 @@ export class RunManager {
       ...(req.actor ? { actor: req.actor } : {}),
       signal: controller.signal,
       changes: run.changes,
+      questions: run.questions,
       onEvent: (e) => {
         if (e.type === "stage" && e.status === "start") run.stage = e.stage;
         publish({ ...e, at: new Date().toISOString() });
@@ -140,6 +148,27 @@ export class RunManager {
       if (e instanceof ChangeRejected) throw new HttpError(409, e.message);
       throw e;
     }
+  }
+
+  /**
+   * Answer a non-blocking question of a running run. The recommended option just records the answer;
+   * anything else reaches the run as a change request.
+   */
+  answerQuestion(runId: string, questionId: string, input: { optionId?: string; text?: string }, actor?: string): RunQuestion {
+    const run = this.active.get(runId);
+    if (!run) throw new HttpError(409, "The run is not running; its questions closed with the recommended options. Start a follow-up run with your guidance instead.");
+    try {
+      return run.questions.answer(questionId, input, actor);
+    } catch (e) {
+      if (e instanceof QuestionRejected) throw new HttpError(409, e.message);
+      throw e;
+    }
+  }
+
+  /** Questions of an active run (undefined when not active). */
+  questionsOf(runId: string): { questions: readonly RunQuestion[]; open: boolean } | undefined {
+    const run = this.active.get(runId);
+    return run ? { questions: run.questions.all(), open: !run.questions.isClosed } : undefined;
   }
 
   /** Change requests of an active run (undefined when not active). */

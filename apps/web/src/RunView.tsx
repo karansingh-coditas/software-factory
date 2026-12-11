@@ -62,6 +62,18 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
     onChanged();
   };
 
+  const remove = async () => {
+    if (!window.confirm("Delete this run permanently? Its workspace, diff, logs and commit plan are removed from disk. This cannot be undone.")) return;
+    // Leave the page first so nothing keeps showing (or polling) the run while it is removed.
+    location.hash = "/new";
+    try {
+      await api.deleteRun(runId);
+    } catch (e) {
+      window.alert(`Could not delete the run: ${(e as Error).message}`);
+    }
+    onChanged();
+  };
+
   return (
     <div className="page">
       <div className="card">
@@ -101,8 +113,10 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
             <b>Archived</b> {new Date(detail.archived.archivedAt).toLocaleString()} by {detail.archived.archivedBy}. Its data is kept.
           </span>
           <button className="btn" onClick={() => void after(api.unarchive(runId))}>Restore to runs</button>
+          {detail.actions.delete ? <button className="btn danger" onClick={() => void remove()}>Delete permanently</button> : null}
         </div>
       ) : null}
+      {error ? <div className="error">{error}</div> : null}
 
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
       <Details detail={detail} events={events} />

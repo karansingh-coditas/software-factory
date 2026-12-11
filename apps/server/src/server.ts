@@ -18,6 +18,9 @@ import {
   approveCommits,
   archiveRun,
   unarchiveRun,
+  deleteArchivedRun,
+  isArchived,
+  purgeTrash,
   findRunDir,
   grantPushApproval,
   loadCommitPlan,
@@ -107,6 +110,7 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
   const token = opts.token ?? randomBytes(24).toString("hex");
   const homeDir = manager.homeDir;
   const webDir = opts.webDir && existsSync(join(opts.webDir, "index.html")) ? resolve(opts.webDir) : undefined;
+  void purgeTrash(homeDir); // leftovers of deletions interrupted by a previous shutdown
 
   const runDirOf = (id: string) => {
     if (!/^[\w-]+$/.test(id)) throw new HttpError(400, "Invalid run id");
@@ -177,6 +181,14 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       case "POST /runs/:id/unarchive":
         unarchiveRun(runDirOf(id), WEB_ACTOR());
         return send(res, 200, await runDetail(homeDir, id, manager));
+      case "DELETE /runs/:id": {
+        const dir = runDirOf(id);
+        if (manager.isActive(id)) throw new HttpError(409, "A running run cannot be deleted");
+        if (!isArchived(dir)) throw new HttpError(409, "Only archived runs can be deleted; archive the run first");
+        // The run is gone from the list now; its files are removed in the background.
+        deleteArchivedRun(dir, WEB_ACTOR()).removed.catch((e: Error) => console.warn(`Could not fully remove run ${id}: ${e.message}`));
+        return send(res, 200, { ok: true });
+      }
       case "POST /runs/:id/cancel":
         if (!manager.cancel(id)) throw new HttpError(409, "Run is not running");
         return send(res, 202, { ok: true });

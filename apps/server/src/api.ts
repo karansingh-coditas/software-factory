@@ -48,6 +48,8 @@ export interface RunDetail extends RunListItem {
     cancel: boolean;
     archive: boolean;
     unarchive: boolean;
+    /** Archived and not running: may be permanently deleted. */
+    delete: boolean;
   };
   escalation?: { kind: string; reason: string; acceptedBy?: string };
   commits?: { sha: string; subject: string }[];

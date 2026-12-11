@@ -3,7 +3,8 @@
  * events and state stay exactly as they were, and restoring is instant. The marker is a separate file
  * so run records themselves stay immutable.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { audit, homeOfRunDir } from "./audit.ts";
 
@@ -40,4 +41,40 @@ export function unarchiveRun(runDir: string, by?: string): void {
   audit(homeOfRunDir(runDir), { ...(by ? { actor: by } : {}), action: "run.unarchive", runId: runIdOf(runDir) });
 }
 
-const runIdOf = (runDir: string) => runDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? runDir;
+const trashDir = (homeDir: string) => join(homeDir, "trash");
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
+
+/**
+ * Permanently delete an archived run: its whole directory (workspace, artifacts, events, state).
+ * Only archived runs can be deleted, so a run is always hidden first and removed on a second,
+ * deliberate step. The audit log keeps a record that it existed and who deleted it.
+ *
+ * The run disappears immediately: its directory is renamed into <home>/trash (one cheap rename),
+ * and the slow part (workspaces can hold node_modules / .venv) happens asynchronously so it never
+ * blocks the caller. The returned promise settles when the files are actually gone.
+ */
+export function deleteArchivedRun(runDir: string, by: string): { removed: Promise<void> } {
+  if (!isArchived(runDir)) throw new Error("Only archived runs can be deleted; archive the run first");
+  const home = homeOfRunDir(runDir);
+  const runId = runIdOf(runDir);
+  let target = runDir;
+  try {
+    mkdirSync(trashDir(home), { recursive: true });
+    target = join(trashDir(home), `${runId}-${Date.now().toString(36)}`);
+    renameSync(runDir, target);
+  } catch {
+    // Rename refused (e.g. a file held open on Windows): delete in place instead.
+    target = runDir;
+    rmSync(runDir, RM_OPTS);
+  }
+  audit(home, { actor: by, action: "run.delete", runId });
+  return { removed: target === runDir ? Promise.resolve() : rm(target, RM_OPTS) };
+}
+
+/** Finish deletions an earlier process started but did not complete (e.g. the server was stopped). */
+export function purgeTrash(homeDir: string): Promise<void> {
+  if (!existsSync(trashDir(homeDir))) return Promise.resolve();
+  return rm(trashDir(homeDir), RM_OPTS).catch(() => undefined);
+}
+
+const runIdOf =(runDir: string) => runDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? runDir;

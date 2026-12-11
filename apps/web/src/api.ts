@@ -32,6 +32,8 @@ export const api = {
   runs: (archived = false) => call<RunListItem[]>("GET", `/runs${archived ? "?archived=1" : ""}`),
   archive: (id: string) => call<RunDetail>("POST", `/runs/${id}/archive`),
   unarchive: (id: string) => call<RunDetail>("POST", `/runs/${id}/unarchive`),
+  /** Permanently deletes an archived run. */
+  deleteRun: (id: string) => call<{ ok: boolean }>("DELETE", `/runs/${id}`),
   run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
   diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
   start: (repo: string, task: string, trusted = false) => call<{ runId: string }>("POST", "/runs", { repo, task, trusted }),

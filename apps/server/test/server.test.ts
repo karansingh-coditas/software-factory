@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { git } from "@factory/git";
+import { readAudit } from "@factory/orchestrator";
 import { BRIEF, closeMock, goodImplementer, setup, submit, type Conversation } from "../../cli/test/harness.ts";
 import type { RunDetail } from "../src/api.ts";
 import { RunManager } from "../src/manager.ts";
@@ -170,10 +171,25 @@ describe("web server API", { timeout: 180_000 }, () => {
     expect(restored.json.archived).toBeUndefined();
     expect((await api<{ runId: string }[]>("GET", "/runs")).json.map((r) => r.runId)).toContain(runId);
 
-    // A running run cannot be archived.
+    // Deleting needs the run archived first; then it is gone for good, and the audit log records it.
+    expect(restored.json.actions.delete).toBe(false);
+    expect((await api("DELETE", `/runs/${runId}`)).status).toBe(409);
+    expect((await api<RunDetail>("POST", `/runs/${runId}/archive`)).json.actions.delete).toBe(true);
+    expect((await api("DELETE", `/runs/${runId}`)).status).toBe(200);
+    expect(existsSync(join(manager.homeDir, "runs", runId))).toBe(false);
+    // The files themselves are removed in the background, without blocking the response.
+    const trash = join(manager.homeDir, "trash");
+    for (let i = 0; i < 100 && existsSync(trash) && readdirSync(trash).length; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(trash) ? readdirSync(trash) : []).toEqual([]);
+    expect((await api("GET", `/runs/${runId}`)).status).toBe(404);
+    expect((await api<{ runId: string }[]>("GET", "/runs?archived=1")).json).toEqual([]);
+    expect(readAudit(manager.homeDir, { runId }).map((e) => e.action)).toContain("run.delete");
+
+    // A running run cannot be archived or deleted.
     const { runId: live } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "[slow] Fix slugify" })).json;
     while (reads === 0) await new Promise((r) => setTimeout(r, 50));
     expect((await api("POST", `/runs/${live}/archive`)).status).toBe(409);
+    expect((await api("DELETE", `/runs/${live}`)).status).toBe(409);
     release = true;
     await manager.wait(live);
   });

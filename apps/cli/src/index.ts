@@ -18,7 +18,7 @@ import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
-import { cmdApprove, cmdArchive, cmdCommits, cmdPullRequest, cmdPush, cmdRuns } from "./commits-cli.ts";
+import { cmdApprove, cmdArchive, cmdCommits, cmdDelete, cmdPullRequest, cmdPush, cmdRuns } from "./commits-cli.ts";
 import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
 import { cmdLessons } from "./lessons-cli.ts";
 import { cmdStats } from "./stats-cli.ts";
@@ -43,6 +43,7 @@ const USAGE = `Usage:
     factory answer <run> <Q-id>=<option-id|text> ...     answer a run's questions; starts the follow-up run
     factory runs [--archived]                            list runs (or the archive)
     factory archive <run> / factory unarchive <run>      hide a run from the list / restore it (data is kept)
+    factory delete <run> | --all-archived [--yes]        permanently delete archived run(s) and their data
     factory commits <run>                                show the commit plan
     factory commits <run> set <C#> --subject "..." [--body "..."]
     factory commits <run> merge <C#>                     merge a commit into the next one
@@ -101,6 +102,8 @@ async function main(argv: string[]): Promise<number> {
       body: { type: "string" },
       confirm: { type: "string" },
       archived: { type: "boolean" },
+      "all-archived": { type: "boolean" },
+      yes: { type: "boolean", short: "y" },
       trust: { type: "boolean" },
       username: { type: "string" },
       limit: { type: "string", default: "50" },
@@ -199,6 +202,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdArchive(config.homeDir, positionals[1], false);
     case "unarchive":
       return cmdArchive(config.homeDir, positionals[1], true);
+    case "delete":
+      return cmdDelete(config.homeDir, positionals[1], { allArchived: !!values["all-archived"], yes: !!values.yes });
     case "commits":
       return cmdCommits(config.homeDir, positionals.slice(1), { ...(values.subject !== undefined ? { subject: values.subject } : {}), ...(values.body !== undefined ? { body: values.body } : {}) });
     case "approve":

@@ -18,6 +18,7 @@ export type AuditAction =
   | "pr.create"
   | "run.archive"
   | "run.unarchive"
+  | "run.delete"
   | "credential.add"
   | "credential.remove"
   | "credential.use";

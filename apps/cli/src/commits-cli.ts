@@ -2,6 +2,8 @@
  * CLI for the post-run lifecycle: inspect/edit the commit plan, approve (create commits), push.
  * Pushing always requires the user to type the branch name (or pass it with --confirm).
  */
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { userInfo } from "node:os";
 import type { FactoryConfig } from "@factory/config";
@@ -9,6 +11,7 @@ import { git } from "@factory/git";
 import {
   approveCommits,
   archiveRun,
+  deleteArchivedRun,
   findRunDir,
   isArchived,
   unarchiveRun,
@@ -46,6 +49,40 @@ export function cmdArchive(homeDir: string, runRef: string | undefined, restore:
     archiveRun(runDir, `${userInfo().username} (cli)`);
     console.log(`Archived ${runDir.split(/[\\/]/).pop()}. Its data is kept; restore it with: factory unarchive <run>`);
   }
+  return 0;
+}
+
+/** factory delete <run> [--yes] | factory delete --all-archived [--yes]: permanently remove archived runs. */
+export async function cmdDelete(homeDir: string, runRef: string | undefined, opts: { allArchived?: boolean; yes?: boolean }): Promise<number> {
+  let dirs: string[];
+  if (opts.allArchived) {
+    // Every archived run directory, including runs that ended before writing resumable state.
+    const runsRoot = join(homeDir, "runs");
+    dirs = existsSync(runsRoot) ? readdirSync(runsRoot).map((d) => join(runsRoot, d)).filter((d) => isArchived(d)) : [];
+    if (!dirs.length) {
+      console.log("The archive is empty.");
+      return 0;
+    }
+  } else {
+    if (!runRef) throw new Error("usage: factory delete <run> [--yes]   or   factory delete --all-archived [--yes]");
+    const dir = findRunDir(homeDir, runRef);
+    if (!isArchived(dir)) throw new Error("Only archived runs can be deleted; archive it first: factory archive <run>");
+    dirs = [dir];
+  }
+  const names = dirs.map((d) => d.split(/[\\/]/).pop()!);
+  if (!opts.yes) {
+    console.log(`This permanently deletes ${names.length} archived run${names.length === 1 ? "" : "s"} (workspace, diff, logs, commit plan):\n  ${names.join("\n  ")}`);
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = (await rl.question("Type 'delete' to confirm: ")).trim();
+    rl.close();
+    if (answer !== "delete") {
+      console.log("Nothing deleted.");
+      return 1;
+    }
+  }
+  const removals = dirs.map((d) => deleteArchivedRun(d, `${userInfo().username} (cli)`).removed);
+  await Promise.all(removals);
+  console.log(`Deleted ${names.length} run${names.length === 1 ? "" : "s"}.`);
   return 0;
 }
 

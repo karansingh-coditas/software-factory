@@ -112,6 +112,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
       cancel: running,
       archive: !running && !item.archived,
       unarchive: !!item.archived,
+      delete: !!item.archived && !running,
     },
   };
 }

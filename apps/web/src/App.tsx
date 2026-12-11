@@ -62,6 +62,26 @@ export function App() {
     }
   };
 
+  const deleteArchived = async () => {
+    const n = archived.length;
+    if (!window.confirm(`Permanently delete ${n} archived run${n === 1 ? "" : "s"}? Their workspaces, diffs and logs are removed from disk. This cannot be undone.`)) return;
+    const doomed = archived;
+    // Leave an open run page first, and drop the runs from the list right away.
+    if (runId && doomed.some((r) => r.runId === runId)) go("/new");
+    setArchived([]);
+    setSweeping(true);
+    try {
+      const results = await Promise.allSettled(doomed.map((r) => api.deleteRun(r.runId)));
+      const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed.length) setError(`${failed.length} run${failed.length === 1 ? "" : "s"} could not be deleted: ${(failed[0]!.reason as Error).message}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSweeping(false);
+      await loadRuns();
+    }
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -87,7 +107,7 @@ export function App() {
         {!TOKEN ? <div className="error" style={{ margin: 10 }}>No session token. Open the UI from the URL printed by <code>factory serve</code>.</div> : null}
         {error ? <div className="error" style={{ margin: 10 }}>{error}</div> : null}
         {list.length === 0 && !error ? (
-          <div className="empty">{view === "runs" ? "No runs yet." : "The archive is empty. Archived runs keep all their data and can be restored."}</div>
+          <div className="empty">{view === "runs" ? "No runs yet." : "The archive is empty. Archived runs keep all their data and can be restored, or deleted for good."}</div>
         ) : null}
         <ul className="run-list">
           {list.map((r) => (
@@ -106,6 +126,13 @@ export function App() {
           <div className="sidebar-foot">
             <button className="btn block" disabled={sweeping} onClick={() => void archiveFinished()}>
               {sweeping ? "Archiving…" : `Archive ${finished.length} finished run${finished.length === 1 ? "" : "s"}`}
+            </button>
+          </div>
+        ) : null}
+        {view === "archive" && archived.length > 0 ? (
+          <div className="sidebar-foot">
+            <button className="btn block danger" disabled={sweeping} onClick={() => void deleteArchived()}>
+              {sweeping ? "Deleting…" : `Delete ${archived.length} archived run${archived.length === 1 ? "" : "s"}`}
             </button>
           </div>
         ) : null}

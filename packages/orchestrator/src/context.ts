@@ -1,6 +1,6 @@
 /** Shared, per-run state and helpers passed to every stage. */
 import type { ProjectEnv } from "./envs.ts";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RepoKnowledge } from "@factory/agents";
 import type { CommitIdentity } from "@factory/git";
@@ -65,12 +65,17 @@ export interface RunContext {
   lessonsUsed: Set<string>;
   /** Prompt section with the lessons relevant to `query` ("" when none); records them as used. */
   lessonsFor(query: string): string;
-  /** Files changed by installs/checks before any agent ran (e.g. a tracked *.egg-info): not part of the change. */
+  /** Files installs/checks write on their own (e.g. a tracked *.egg-info, a stamped file): not part of the change. */
   toolingPaths: string[];
   /** Record files the tooling changed during installs. Call before any agent runs. */
   recordTooling(): Promise<void>;
   /** Revert tooling-generated files so they never enter a snapshot, diff or commit. */
   cleanTooling(): Promise<void>;
+  /**
+   * Run `fn` (a check) and record every file whose content changed meanwhile as tooling output, then
+   * clean it. Agents never edit files while a check runs, so such a change was written by the check.
+   */
+  withToolingDetection<T>(fn: () => Promise<T>): Promise<T>;
   // Filled in as the run progresses.
   profile?: RepoProfile;
   checks?: DiscoveredCommand[];
@@ -83,6 +88,27 @@ export interface RunContext {
 async function changedPaths(ws: string): Promise<string[]> {
   const out = (await git(ws, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout;
   return out.split("\0").filter(Boolean).map((e) => e.slice(3).replace(/\\/g, "/"));
+}
+
+/** `{path → blob hash | "deleted"}` for every path that differs from HEAD (see changedPaths). */
+async function snapshotChanged(ws: string): Promise<Map<string, string>> {
+  const snap = new Map<string, string>();
+  const files: string[] = [];
+  for (const p of await changedPaths(ws)) {
+    let isFile = false;
+    try {
+      isFile = statSync(join(ws, p)).isFile();
+    } catch {
+      // Gone from the working tree.
+    }
+    if (isFile) files.push(p);
+    else snap.set(p, "deleted");
+  }
+  if (files.length) {
+    const hashes = (await git(ws, ["hash-object", "--", ...files])).stdout.trim().split(/\r?\n/);
+    files.forEach((p, i) => snap.set(p, hashes[i] ?? ""));
+  }
+  return snap;
 }
 
 /**
@@ -123,6 +149,11 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
   const artifacts = join(runDir, "artifacts");
   const logs = join(runDir, "logs");
   const sessions = join(runDir, "pi-sessions");
+
+  const reportTooling = (paths: string[]) => {
+    if (!paths.length) return;
+    ctx.emit({ type: "info", message: `installs/checks modify ${paths.length} file(s) on their own (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); they are kept out of the change` });
+  };
 
   const ctx: RunContext = {
     opts,
@@ -201,7 +232,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         }
         selected = scoped;
       }
-      const run = await runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
+      const run = await ctx.withToolingDetection(() => runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec }));
       for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
       return run;
     },
@@ -221,7 +252,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         if (before && !passed(before)) continue;
         const retryLabel = `${label}-retry`;
         const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
-        const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
+        const retry = await ctx.withToolingDetection(() => runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec }));
         ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
         if (passed(retry)) {
           flaky.push(cmd.id);
@@ -240,10 +271,21 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     toolingPaths: [],
     async recordTooling() {
       ctx.toolingPaths = await changedPaths(ws);
-      if (ctx.toolingPaths.length) {
-        ctx.emit({ type: "info", message: `installs/checks modify ${ctx.toolingPaths.length} file(s) on their own (${ctx.toolingPaths.slice(0, 3).join(", ")}${ctx.toolingPaths.length > 3 ? ", …" : ""}); they are kept out of the change` });
-      }
+      reportTooling(ctx.toolingPaths);
       await ctx.cleanTooling();
+    },
+    async withToolingDetection(fn) {
+      const before = await snapshotChanged(ws);
+      const result = await fn();
+      const after = await snapshotChanged(ws);
+      const known = new Set(ctx.toolingPaths);
+      const added = [...new Set([...before.keys(), ...after.keys()])].filter((p) => !known.has(p) && before.get(p) !== after.get(p));
+      if (added.length) {
+        ctx.toolingPaths.push(...added);
+        reportTooling(added);
+        await ctx.cleanTooling();
+      }
+      return result;
     },
     async cleanTooling() {
       if (!ctx.toolingPaths.length) return;

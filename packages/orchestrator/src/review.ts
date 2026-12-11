@@ -45,7 +45,7 @@ export async function reviewAndCorrect(
   const maxRounds = ctx.opts.maxReviewRounds ?? 2;
   const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
   const conventions = renderConventions(ctx.rk.conventions);
-  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets, failedBeforeChange: async (cmd) => !passed(await baseline.resultFor(cmd)), exec: ctx.exec });
+  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets, failedBeforeChange: async (cmd) => !passed(await baseline.resultFor(cmd)), exec: ctx.exec, wrap: ctx.withToolingDetection });
 
   let passes = reviewPasses(args.tier);
   let head = args.head;

@@ -53,6 +53,7 @@ export async function executeUnits(
     knownSecrets: ctx.rt.knownSecrets,
     failedBeforeChange: async (cmd) => !passed(await baseline.resultFor(cmd)),
     exec: ctx.exec,
+    wrap: ctx.withToolingDetection,
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });
 

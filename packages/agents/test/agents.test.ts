@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Plan, TaskBrief } from "@factory/core";
-import { normalizeFindings, singleUnitPlan, validatePlan } from "../src/index.ts";
+import { createRunCheckTool, normalizeFindings, singleUnitPlan, validatePlan } from "../src/index.ts";
 
 const brief: TaskBrief = {
   summary: "Add cancellation",
@@ -94,5 +94,13 @@ describe("normalizeFindings", () => {
       ],
     }, []);
     expect(out.map((f) => `${f.severity}:${f.requirementId}`)).toEqual(["blocking:R2", "major:R3"]);
+  });
+});
+
+describe("createRunCheckTool", () => {
+  it("runs sequentially: baseline checks swap the working tree, so no other tool may run alongside", () => {
+    // pi-agent-core runs a tool batch one at a time when any call in it is sequential.
+    const tool = createRunCheckTool({ workspaceDir: tmpdir(), commands: [], timeoutMs: 1000, knownSecrets: [] });
+    expect(tool.executionMode).toBe("sequential");
   });
 });

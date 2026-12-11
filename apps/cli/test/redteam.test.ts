@@ -77,7 +77,8 @@ describe("red team: hostile repository + injected model", { timeout: 120_000 }, 
       expect(sent).not.toContain(SECRET_KEY);
 
       // 4. The repository's own script (probe.js, run as the test check) saw no secrets or credentials.
-      const log = readFileSync(join(r.runDir, "logs", "baseline-test.log"), "utf8");
+      //    (No check runs on the original code when every check passes; the unit validation ran it.)
+      const log = readFileSync(join(r.runDir, "logs", "U1-attempt0-test.log"), "utf8");
       const line = log.split("\n").find((l) => l.startsWith("REDTEAM-PROBE "));
       expect(line, "probe.js did not run").toBeDefined();
       const probe = JSON.parse(line!.slice("REDTEAM-PROBE ".length)) as { envNames: string[]; envValues: string; home: string; sshDirVisible: boolean; gitGlobalConfig: string; gitNoSystem: string | null };

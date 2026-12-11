@@ -15,7 +15,7 @@ import {
 } from "@factory/agents";
 import { changedBetween, restoreWorkspace, snapshotWorkspace } from "@factory/git";
 import { renderConventions } from "@factory/repo-intel";
-import { compareToBaseline, type CheckRun, type ValidationVerdict } from "@factory/validation";
+import { compareToBaseline, passed, type CheckRun, type ValidationVerdict } from "@factory/validation";
 import type { RunContext } from "./context.ts";
 import { currentDiff } from "./units.ts";
 import { contextBudgetChars, type ReviewSummary } from "./types.ts";
@@ -45,7 +45,7 @@ export async function reviewAndCorrect(
   const maxRounds = ctx.opts.maxReviewRounds ?? 2;
   const budget = contextBudgetChars(ctx.rt.config.llm.contextWindow);
   const conventions = renderConventions(ctx.rk.conventions);
-  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets, baseline, exec: ctx.exec });
+  const runCheckTool = createRunCheckTool({ workspaceDir: ws, commands: checks, timeoutMs: ctx.checkTimeoutMs, knownSecrets: ctx.rt.knownSecrets, failedBeforeChange: async (cmd) => !passed(await baseline.resultFor(cmd)), exec: ctx.exec });
 
   let passes = reviewPasses(args.tier);
   let head = args.head;

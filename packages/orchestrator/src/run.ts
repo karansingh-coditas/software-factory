@@ -1,6 +1,6 @@
 /**
  * Run pipeline (BLUEPRINT §2):
- *   PREPARE → ANALYZE (profile, install, baseline, index) → TRIAGE → tier → BRANCH → EXPLORE (large repos)
+ *   PREPARE → ANALYZE (profile, install, index; the baseline is lazy) → TRIAGE → tier → BRANCH → EXPLORE (large repos)
  *   → PLAN (tier M+) → UNITS (implement/validate/fix/snapshot each) → REVIEW ⇄ CORRECT → HYGIENE → COMMIT.
  *
  * Code decides what happens next; agents only produce typed artifacts. Nothing is ever pushed.
@@ -26,7 +26,7 @@ import {
 } from "@factory/agents";
 import { changedBetween, cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
-import { checkDiffHygiene, compareToBaseline, passed, runCommand, type CommandResult } from "@factory/validation";
+import { checkDiffHygiene, passed, runCommand, type CommandResult } from "@factory/validation";
 import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.ts";
 import { audit } from "./audit.ts";
 import { acquireProjectEnv, pruneProjectEnvs } from "./envs.ts";
@@ -36,7 +36,8 @@ import { learnFromRun } from "./learn.ts";
 import { bootstrapEmptyRepo, type BootstrapOutcome } from "./bootstrap.ts";
 import { milestoneGate, runMilestones, type MilestonesResult } from "./milestones.ts";
 import type { RunContext } from "./context.ts";
-import { createRunContext, RunCancelled } from "./context.ts";
+import { createRunContext, RunCancelled, runOnBase } from "./context.ts";
+import { eagerBaseline, lazyBaseline } from "./baseline.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
 import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunMeta, type RunOptions, type RunResult, type RunStatus, type Stage, type UnitOutcome } from "./types.ts";
@@ -99,6 +100,11 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
   const result: RunResult = { runId, status: "failed", runDir, workspaceDir: ws, usage: ctx.usage, durationMs: 0 };
   const finish = (status: RunStatus, extra: Partial<RunResult> = {}): RunResult => {
     Object.assign(result, extra, { status, durationMs: Date.now() - started });
+    if (ctx.baseline) {
+      const failures = ctx.baseline.failures();
+      if (failures.length) result.baselineFailures = failures;
+      save("baseline.json", ctx.baseline.known());
+    }
     save("run_summary.json", { ...result, brief: undefined, plan: undefined });
     return result;
   };
@@ -194,24 +200,12 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     }
     ctx.checks = profile.commands.filter((c) => c.kind !== "install");
     if (ctx.checks.length === 0) emit({ type: "warn", message: "No build/lint/test commands discovered: the change cannot be validated automatically." });
-    ctx.baseline = await ctx.check("baseline");
-    // A flaky failure here would make validation blind for that check all run long: re-run failures once.
-    for (const failed of ctx.baseline.results.filter((r) => !passed(r))) {
-      const cmd = ctx.checks.find((c) => c.id === failed.id);
-      if (!cmd) continue;
-      const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `baseline-retry-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`), knownSecrets: secrets, ...ctx.exec });
-      if (passed(retry)) ctx.flakyChecks.add(cmd.id);
-      emit({ type: "check", label: "baseline-retry", result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
-      if (passed(retry)) {
-        ctx.baseline.results = ctx.baseline.results.map((r) => (r.id === cmd.id ? retry : r));
-        emit({ type: "warn", message: `${cmd.id} failed once at baseline and passed on an identical re-run: the repository has a flaky test` });
-      }
-    }
-    save("baseline.json", ctx.baseline);
     // A new project's scaffold must pass its own checks before any task work: it IS the baseline.
     let scaffoldOutcome: UnitOutcome | undefined;
     if (boot) {
-      const broken = ctx.baseline.results.filter((r) => !passed(r)).map((r) => r.id);
+      const run = await ctx.check("baseline");
+      ctx.baseline = eagerBaseline(run);
+      const broken = run.results.filter((r) => !passed(r)).map((r) => r.id);
       if (ctx.checks.length === 0) return fail("bootstrap", `The ${boot.template.id} scaffold has no checks to run; cannot validate the new project.`);
       if (broken.length) return fail("bootstrap", `The ${boot.template.id} scaffold does not pass its own checks (${broken.join(", ")}); see logs/baseline-*.log. Is the toolchain (${boot.template.stack}) installed?`);
       // Everything present now (scaffold, lockfiles from installs) is the project's starting point.
@@ -219,17 +213,10 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       scaffoldOutcome = { unitId: "U0", title: `Scaffold ${boot.template.label}`, status: "done", attempts: 1, snapshot: snap.ref, files: await changedBetween(ws, baseSha, snap.commit), outOfScope: [] };
       emit({ type: "info", message: `scaffold passes its checks (${ctx.checks.map((c) => c.id).join(", ")}); recorded as U0 (${scaffoldOutcome.files.length} files)` });
     } else {
+      // No checks on the unchanged code now: a check runs on the base commit only once it fails on the
+      // changed code (validate), so a failure that already existed is never blamed on the change.
+      ctx.baseline = lazyBaseline((cmd) => runOnBase(ctx, cmd));
       await ctx.recordTooling();
-    }
-    // A check that fails BEFORE any change cannot tell us whether the change broke it: say so loudly.
-    const baselineFailures = ctx.baseline.results.filter((r) => !passed(r)).map((r) => r.id);
-    if (baselineFailures.length) {
-      result.baselineFailures = baselineFailures;
-      const all = baselineFailures.length === ctx.checks.length;
-      emit({
-        type: "warn",
-        message: `${all ? "Every check" : `${baselineFailures.join(", ")}`} already fails before any change (see logs/baseline-*.log). ${all ? "The change can NOT be validated automatically" : "Regressions in these checks cannot be detected"}: fix the repository's setup or review the change carefully.`,
-      });
     }
     const rk = await buildRepoKnowledge(ws, profile, join(opts.rt.config.homeDir, "cache", "symbols"));
     ctx.rk = rk;

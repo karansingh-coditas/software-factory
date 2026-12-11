@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "@factory/config";
 import { git } from "@factory/git";
-import { runTask, type RunEvent } from "@factory/orchestrator";
+import { LessonStore, runTask, type RunEvent } from "@factory/orchestrator";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
 import { passed, runCommand } from "@factory/validation";
 import { startMockLlm } from "../../../packages/pi-runtime/test/mock-llm.ts";
@@ -353,7 +353,8 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     expect(info.find((m) => m.startsWith("projects:"))).toMatch(/api\/ node.*web\/ node.*checks: api:test, web:test/);
     expect(info).toContain("checking only the projects this change touches; skipped api:test (validated in the final full run)");
     const checks = s.events.filter((e) => e.type === "check").map((e) => `${(e as { label: string }).label}:${(e as { result: { id: string } }).result.id}`);
-    expect(checks).toEqual(expect.arrayContaining(["baseline:api:test", "baseline:web:test", "U1-attempt0:web:test", "final:api:test", "final:web:test"]));
+    expect(checks.filter((c) => c.startsWith("baseline:"))).toEqual([]); // everything passed: the original code was never checked
+    expect(checks).toEqual(expect.arrayContaining(["U1-attempt0:web:test", "final:api:test", "final:web:test"]));
     expect(checks).not.toContain("U1-attempt0:api:test");
     expect(s.events.some((e) => e.type === "stage" && e.stage === "validate" && e.status === "done" && e.detail === "final: no new failures in any project")).toBe(true);
     // The agent's ambiguous `run_check test` was refused with the available ids, not silently guessed.
@@ -415,6 +416,41 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     expect(r.filesChanged?.map((f) => f.path).sort()).toEqual(["src/mul.js", "test/flaky.test.js"]);
     const committed = (await git(r.workspaceDir, ["show", "--name-only", "--format=", r.commitSha!])).stdout.trim().split("\n").sort();
     expect(committed).toEqual(["src/mul.js", "test/flaky.test.js"]);
+  });
+
+  it("checks the original code only for a check that fails, and does not blame the change for it", async () => {
+    const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
+    // The repository's test suite already fails before any change (unrelated to the task).
+    writeFileSync(join(s.source, "test", "broken.test.js"), 'import { test } from "node:test";\ntest("needs a database", () => { throw new Error("no database"); });\n');
+    await git(s.source, ["add", "-A"]);
+    await git(s.source, ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "add a broken test"]);
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
+
+    expect(r.status, r.error).not.toBe("validation_failed");
+    expect(r.status, r.error).toBe("committed");
+    const baselineChecks = s.events.flatMap((e) => (e.type === "check" && e.label === "baseline" ? [e.result.id] : []));
+    expect(baselineChecks).toEqual(["test"]); // once per run, although the agent and two validations saw it fail
+    expect(r.baselineFailures).toEqual(["test"]);
+    expect(s.events.some((e) => e.type === "warn" && /already fails on the original code/.test(e.message))).toBe(true);
+    // The agent was told the failure is not its doing; the change itself is intact after the base-commit check.
+    const toolResults = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "implementer").flatMap((c) => c.toolResults);
+    expect(toolResults.some((t) => /ALREADY FAILED before your change/.test(t))).toBe(true);
+    expect(r.filesChanged).toEqual([{ status: "M", path: "src/strings.js" }]);
+    expect(JSON.parse(readFileSync(join(r.runDir, "artifacts", "baseline.json"), "utf8")).results.map((x: { id: string }) => x.id)).toEqual(["test"]);
+  });
+
+  it("keeps baseline lessons when a run stops before validating", async () => {
+    const question = {
+      id: "Q1", kind: "decision", context: "Two slug styles exist", question: "Keep unicode letters?", blocking: true,
+      options: [{ id: "a", label: "Keep", tradeoffs: "i18n" }, { id: "b", label: "Strip", tradeoffs: "ASCII only" }],
+    };
+    const s = await setup((c) => (c.role === "triage" ? submit({ ...BRIEF, questions: [question] }) : goodImplementer(c)));
+    new LessonStore(s.rt.config.homeDir, s.source, ["node"]).observe("earlier", [{ key: "baseline:test", kind: "environment", text: 'Check "test" already fails on the unchanged repository.' }], ["baseline"]);
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt });
+
+    expect(r.status).toBe("needs_input");
+    // No validation ran, so nothing showed the failure is gone: the lesson must survive.
+    expect(new LessonStore(s.rt.config.homeDir, s.source, ["node"]).all().map((l) => l.key)).toContain("baseline:test");
   });
 
   it("learns from a run that struggled and reuses the lesson in the next run on the same repository", async () => {

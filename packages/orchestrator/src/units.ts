@@ -19,7 +19,7 @@ import {
   selectContext,
 } from "@factory/agents";
 import { changedBetween, diffBetween, git, restoreWorkspace, revParse, snapshotWorkspace, type Snapshot } from "@factory/git";
-import { compareToBaseline, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
+import { compareToBaseline, passed, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
 import type { RunContext } from "./context.ts";
 import { contextBudgetChars, type UnitOutcome } from "./types.ts";
 
@@ -51,7 +51,7 @@ export async function executeUnits(
     commands: checks,
     timeoutMs: ctx.checkTimeoutMs,
     knownSecrets: ctx.rt.knownSecrets,
-    baseline,
+    failedBeforeChange: async (cmd) => !passed(await baseline.resultFor(cmd)),
     exec: ctx.exec,
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });

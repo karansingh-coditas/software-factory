@@ -7,7 +7,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { DiscoveredCommand } from "@factory/repo-intel";
-import { passed, runCommand, type CheckRun, type Sandbox } from "@factory/validation";
+import { passed, runCommand, type CommandResult, type Sandbox } from "@factory/validation";
 
 export const RUN_CHECK_TOOL_NAME = "run_check";
 
@@ -23,8 +23,10 @@ export function createRunCheckTool(opts: {
   commands: DiscoveredCommand[];
   timeoutMs: number;
   knownSecrets: readonly string[];
-  /** Pre-change results, to label failures that already existed. */
-  baseline?: CheckRun;
+  /** Did this check already fail before the change? Asked only when it fails now. */
+  failedBeforeChange?: (cmd: DiscoveredCommand) => Promise<boolean>;
+  /** Wraps the check's execution (e.g. to watch files it rewrites); default: just run it. */
+  wrap?: (run: () => Promise<CommandResult>) => Promise<CommandResult>;
   onRun?: (id: string, ok: boolean) => void;
   /** Where the check runs (container or hardened host) and the tool dir it may use. */
   exec?: { sandbox?: Sandbox; toolDir: string };
@@ -52,11 +54,11 @@ export function createRunCheckTool(opts: {
           isError: true,
         };
       }
-      const r = await runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000, ...opts.exec });
+      const run = () => runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000, ...opts.exec });
+      const r = await (opts.wrap ? opts.wrap(run) : run());
       const ok = passed(r);
       opts.onRun?.(cmd.id, ok);
-      const before = opts.baseline?.results.find((b) => b.id === cmd.id);
-      const failedBeforeChange = !!before && !passed(before);
+      const failedBeforeChange = !ok && !!opts.failedBeforeChange && (await opts.failedBeforeChange(cmd));
       const status = r.timedOut ? `TIMED OUT after ${Math.round(r.durationMs / 1000)}s` : ok ? "PASSED" : `FAILED (exit ${r.exitCode})`;
       const note = !ok && failedBeforeChange
         ? "\n\nNOTE: this check ALREADY FAILED before your change (baseline). Fix only failures your change caused; do not try to repair unrelated, pre-existing failures."

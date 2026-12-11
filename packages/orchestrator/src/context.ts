@@ -14,10 +14,11 @@ import {
 } from "@factory/pi-runtime";
 import type { DiscoveredCommand, RepoProfile } from "@factory/repo-intel";
 import { git } from "@factory/git";
-import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type Sandbox, type ValidationVerdict } from "@factory/validation";
+import { compareToBaseline, passed, runChecks, runCommand, type CheckRun, type CommandResult, type Sandbox, type ValidationVerdict } from "@factory/validation";
 import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, RunUsage, Stage } from "./types.ts";
 import { renderLessons, type LessonStore } from "./lessons.ts";
+import { withBaseTree, type Baseline } from "./baseline.ts";
 
 export interface RunContext {
   opts: RunOptions;
@@ -45,12 +46,15 @@ export interface RunContext {
    */
   check(label: string, opts?: { scope?: "all" | "changed" }): Promise<CheckRun>;
   /**
-   * check() + baseline comparison. A check that newly fails is re-run once: if it then passes, it is
-   * treated as flaky (warned about, not blamed on the change) instead of failing the run.
+   * check() + baseline comparison. A failing check is re-run once: if it then passes, it is treated as
+   * flaky (warned about, not blamed on the change). A check that still fails is then run on the base
+   * commit (once per run, see baseline.ts): only a check that passed there counts against the change.
    */
   validate(label: string, opts?: { scope?: "all" | "changed" }): Promise<{ run: CheckRun; verdict: ValidationVerdict; flaky: string[] }>;
   /** True once any scoped check run skipped a project (a full final validation is then required). */
   partialValidation: boolean;
+  /** True once a validation ran every check (so every baseline failure that still exists was seen). */
+  fullValidationRan: boolean;
   /** Checks that failed and then passed on an identical re-run during this run. */
   flakyChecks: Set<string>;
   /** Tool calls the guard refused during this run. */
@@ -63,14 +67,14 @@ export interface RunContext {
   lessonsFor(query: string): string;
   /** Files changed by installs/checks before any agent ran (e.g. a tracked *.egg-info): not part of the change. */
   toolingPaths: string[];
-  /** Record files the tooling changed during install + baseline. Call before any agent runs. */
+  /** Record files the tooling changed during installs. Call before any agent runs. */
   recordTooling(): Promise<void>;
   /** Revert tooling-generated files so they never enter a snapshot, diff or commit. */
   cleanTooling(): Promise<void>;
   // Filled in as the run progresses.
   profile?: RepoProfile;
   checks?: DiscoveredCommand[];
-  baseline?: CheckRun;
+  baseline?: Baseline;
   rk?: RepoKnowledge;
   baseSha?: string;
 }
@@ -79,6 +83,31 @@ export interface RunContext {
 async function changedPaths(ws: string): Promise<string[]> {
   const out = (await git(ws, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).stdout;
   return out.split("\0").filter(Boolean).map((e) => e.slice(3).replace(/\\/g, "/"));
+}
+
+/**
+ * Run one check on the base commit (the change set aside, see withBaseTree), with the same flaky rule
+ * as validation: a failure is re-run once, and only a repeated failure counts as pre-existing.
+ */
+export function runOnBase(ctx: RunContext, cmd: DiscoveredCommand): Promise<CommandResult> {
+  const safe = cmd.id.replace(/[^\w.-]+/g, "_");
+  const once = async (label: string) => {
+    const r = await runCommand(cmd, { cwd: ctx.ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `${label}-${safe}.log`), knownSecrets: ctx.opts.rt.knownSecrets, ...ctx.exec });
+    ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
+    return r;
+  };
+  return withBaseTree(ctx.ws, async () => {
+    const first = await once("baseline");
+    if (passed(first)) return first;
+    const retry = await once("baseline-retry");
+    if (passed(retry)) {
+      ctx.flakyChecks.add(cmd.id);
+      ctx.emit({ type: "warn", message: `${cmd.id} failed once on the original code and passed on an identical re-run: the repository has a flaky test` });
+      return retry;
+    }
+    ctx.emit({ type: "warn", message: `${cmd.id} already fails on the original code (see logs/baseline-${safe}.log): regressions in it cannot be detected` });
+    return first;
+  });
 }
 
 export class RunCancelled extends Error {
@@ -150,6 +179,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       return out;
     },
     partialValidation: false,
+    fullValidationRan: false,
     flakyChecks: new Set(),
     guardBlocks: 0,
     lessonsUsed: new Set(),
@@ -176,13 +206,19 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       return run;
     },
     async validate(label, checkOpts) {
-      if (!ctx.baseline) throw new Error("validate() before baseline");
+      const baseline = ctx.baseline;
+      if (!baseline) throw new Error("validate() before baseline");
+      const checks = ctx.checks ?? [];
       const run = await ctx.check(label, checkOpts);
-      let verdict = compareToBaseline(ctx.baseline, run);
+      if (run.results.length >= checks.length) ctx.fullValidationRan = true;
       const flaky: string[] = [];
-      for (const failure of verdict.newFailures) {
-        const cmd = (ctx.checks ?? []).find((c) => c.id === failure.id);
+      const known = (id: string) => baseline.known().results.find((r) => r.id === id);
+      for (const failed of run.results.filter((r) => !passed(r))) {
+        const cmd = checks.find((c) => c.id === failed.id);
         if (!cmd) continue;
+        // Already known to fail on the original code: a re-run cannot change the verdict.
+        const before = known(cmd.id);
+        if (before && !passed(before)) continue;
         const retryLabel = `${label}-retry`;
         const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
         const retry = await runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
@@ -194,8 +230,12 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
           ctx.emit({ type: "warn", message: `${cmd.id} failed once and passed on an identical re-run: probably a flaky test, not caused by the change (first run: logs/${label}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log)` });
         }
       }
-      if (flaky.length) verdict = compareToBaseline(ctx.baseline, run);
-      return { run, verdict, flaky };
+      // Still failing: did it already fail before the change? (runs on the base commit at most once per run)
+      for (const failed of run.results.filter((r) => !passed(r))) {
+        const cmd = checks.find((c) => c.id === failed.id);
+        if (cmd) await baseline.resultFor(cmd);
+      }
+      return { run, verdict: compareToBaseline(baseline.known(), run), flaky };
     },
     toolingPaths: [],
     async recordTooling() {

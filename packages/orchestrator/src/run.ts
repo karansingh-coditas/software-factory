@@ -50,7 +50,7 @@ export { reviewPasses } from "./review.ts";
 export * from "./state.ts";
 export * from "./archive.ts";
 export * from "./sandboxing.ts";
-export { ENV_MAX_AGE_DAYS, acquireProjectEnv, pruneProjectEnvs, type ProjectEnv } from "./envs.ts";
+export * from "./envs.ts";
 export * from "./audit.ts";
 export * from "./credentials.ts";
 export * from "./lessons.ts";

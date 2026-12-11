@@ -2,31 +2,45 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireProjectEnv, projectKey, pruneProjectEnvs } from "../src/envs.ts";
+import { acquireProjectEnv, envKey, pruneProjectEnvs } from "../src/envs.ts";
 
 let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), "envs-")); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
-describe("projectKey", () => {
+describe("envKey", () => {
   it("is stable across case/slashes for local paths on win32", () => {
     if (process.platform !== "win32") return;
-    expect(projectKey(["C:", "Work", "Repo"].join(String.fromCharCode(92)))).toBe(projectKey("c:/work/repo/"));
+    expect(envKey(["C:", "Work", "Repo"].join(String.fromCharCode(92)))).toBe(envKey("c:/work/repo/"));
   });
   it("normalizes URLs", () => {
-    const a = projectKey("https://u:tok@GitHub.com/a/orderAuto.git");
-    expect(a).toBe(projectKey("https://github.com/a/orderAuto"));
+    const a = envKey("https://u:tok@GitHub.com/a/orderAuto.git");
+    expect(a).toBe(envKey("https://github.com/a/orderAuto"));
     expect(a.startsWith("orderAuto-")).toBe(true);
   });
+  it("treats scp-style sources like URLs and ignores cwd", () => {
+    const a = envKey("git@GitHub.com:a/orderAuto.git");
+    expect(a).toBe(envKey("https://github.com/a/orderAuto"));
+    expect(a.startsWith("orderAuto-")).toBe(true);
+    const orig = process.cwd();
+    const other = mkdtempSync(join(tmpdir(), "cwd-"));
+    try {
+      process.chdir(other);
+      expect(envKey("git@GitHub.com:a/orderAuto.git")).toBe(a);
+    } finally {
+      process.chdir(orig);
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
   it("differs for same basename in different places", () => {
-    expect(projectKey(join(home, "x", "app"))).not.toBe(projectKey(join(home, "y", "app")));
+    expect(envKey(join(home, "x", "app"))).not.toBe(envKey(join(home, "y", "app")));
   });
 });
 
 describe("acquireProjectEnv", () => {
   it("locks, falls back while held, and re-acquires after release", () => {
     const src = "https://github.com/a/b";
-    const key = projectKey(src);
+    const key = envKey(src);
     const a = acquireProjectEnv(home, src, "r1", join(home, "fb"));
     expect(a.shared).toBe(true);
     expect(a.dir).toBe(join(home, "envs", key));
@@ -39,7 +53,7 @@ describe("acquireProjectEnv", () => {
   });
   it("replaces a stale lock", () => {
     const src = "https://github.com/a/stale";
-    const dir = join(home, "envs", projectKey(src));
+    const dir = join(home, "envs", envKey(src));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, ".lock"), JSON.stringify({ runId: "old", pid: 999999, at: Date.now() }));
     expect(acquireProjectEnv(home, src, "r1", join(home, "fb")).shared).toBe(true);

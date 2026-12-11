@@ -13,16 +13,18 @@ function normalizeSource(source: string): string {
       const u = new URL(s);
       u.username = "";
       u.password = "";
-      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname}`.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+      return `${u.host.toLowerCase()}${u.pathname}`.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/\/+$/, "");
     } catch { /* fall through to path handling */ }
   }
+  const scp = /^[A-Za-z0-9_.-]+@([A-Za-z0-9_.-]+):(?![/][/])(.*)$/.exec(s);
+  if (scp) return (scp[1]!.toLowerCase() + "/" + scp[2]!.replace(/^[/]+/, "")).replace(/[/]+$/, "").replace(/[.]git$/i, "").replace(/[/]+$/, "");
   s = s.replace(/^file:\/\/\/?(?=[a-z]:)/i, "").replace(/^file:\/\//i, "");
   s = resolve(s).split("\\").join("/").replace(/\/+$/, "");
   return process.platform === "win32" ? s.toLowerCase() : s;
 }
 
 /** "<name>-<8 hex>" — name: last path/URL segment without .git, [^\w.-]→"_", ≤40 chars; hex: sha1 of the normalized source. */
-export function projectKey(source: string): string {
+export function envKey(source: string): string {
   const norm = normalizeSource(source);
   const segs = norm.split("/").filter(Boolean);
   const name = (segs[segs.length - 1] ?? "project").replace(/\.git$/i, "").replace(/[^\w.-]/g, "_").slice(0, 40) || "project";
@@ -55,7 +57,7 @@ function tryCreateLock(path: string, runId: string): boolean {
 
 /** Locks <home>/envs/<key>/ for this run (shared:true), or returns fallbackDir (shared:false) when another live run holds it. */
 export function acquireProjectEnv(homeDir: string, source: string, runId: string, fallbackDir: string): ProjectEnv {
-  const dir = join(homeDir, "envs", projectKey(source));
+  const dir = join(homeDir, "envs", envKey(source));
   const lockPath = join(dir, ".lock");
   const fallback: ProjectEnv = { dir: fallbackDir, shared: false, release() {} };
   try {

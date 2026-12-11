@@ -20,7 +20,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
   const [error, setError] = useState<string>();
   /** Phase picked in the timeline: the Activity tab then shows only its logs, in detail. */
   const [phase, setPhase] = useState<string>();
-  const refreshTimer = useRef<number>();
+  const refreshTimer = useRef<number | undefined>(undefined);
 
   const refresh = useCallback(async () => {
     try {

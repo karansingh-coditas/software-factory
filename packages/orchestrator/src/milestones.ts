@@ -15,7 +15,8 @@ import type { RunContext } from "./context.ts";
 import { ANSWERS_HEADING } from "./followup.ts";
 import { reviewAndCorrect } from "./review.ts";
 import type { ReviewSummary, UnitOutcome } from "./types.ts";
-import { executeUnits, type UnitsResult } from "./units.ts";
+import { executeUnits, type OnChanges, type UnitsResult } from "./units.ts";
+import { foldChanges } from "./replan.ts";
 
 export const MILESTONE_QUESTION_ID = "Q-milestones";
 const APPROVE = { id: "approve", label: "Approve the milestone plan", tradeoffs: "The factory implements the milestones in order and reviews each one; you still approve the commits." };
@@ -114,7 +115,19 @@ Later milestones (NOT now): ${args.milestones.milestones.slice(i + 1).map((x) =>
     ctx.emit({ type: "stage", stage: "plan", status: "done", detail: `${m.id}: ${mPlan.units.map((u) => `${u.id} ${u.title}`).join(" | ")}` });
 
     const milestoneBase = start?.snapshot ? start.snapshot : head;
-    last = await executeUnits(ctx, { task: mTask, brief: mBrief, plan: mPlan, explorerRelated: args.explorerRelated, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}), ...(start ? { start } : {}) });
+    // A change request re-plans what is left of this milestone; the run re-triages once all milestones are
+    // done (a milestone's brief is only a slice of the task's) and folds in anything still missing.
+    const onChanges: OnChanges = async (st) => {
+      const f = await foldChanges(ctx, { task: mTask, plan: st.plan, tier: "L", outcomes: st.outcomes, remaining: st.remaining, context: args.contextFor(query), refresh: false, brief: mBrief });
+      if (!f) return f;
+      // Keep ids unique across milestones (M1-U3, ...), like the planned units.
+      const fix = (u: WorkUnit) => (u.id.startsWith(`${m.id}-`) ? u : prefixed(m.id, { ...u, dependsOn: u.dependsOn.map((d) => d.replace(new RegExp(`^${m.id}-`), "")) }));
+      const remaining = f.remaining.map(fix);
+      const kept = f.plan.units.filter((u) => !f.remaining.includes(u));
+      return { ...f, remaining, plan: { ...f.plan, units: [...kept, ...remaining] } };
+    };
+    last = await executeUnits(ctx, { task: mTask, brief: mBrief, plan: mPlan, explorerRelated: args.explorerRelated, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}), ...(start ? { start } : {}), onChanges });
+    if (last.plan && last.plan !== mPlan) all.splice(all.length - mPlan.units.length, mPlan.units.length, ...last.plan.units);
     const fresh = last.outcomes.filter((o) => o !== start && !outcomes.includes(o));
     outcomes.push(...fresh);
     if (!last.ok) return { units: { ...last, outcomes, error: `Milestone ${m.id} (${m.title}): ${last.error}` }, plan: { approach: args.milestones.approach, units: all, risks: [] }, review };

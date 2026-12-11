@@ -18,7 +18,7 @@ export function renderRunState(s: RunState): string {
 const STAGE_LABEL: Record<string, string> = {
   prepare: "Prepare", analyze: "Analyze", triage: "Triage", branch: "Branch",
   explore: "Explore", plan: "Plan", implement: "Implement", validate: "Validate", analyze_failure: "Diagnose",
-  review: "Review", correct: "Correct", hygiene: "Hygiene", commit: "Commit",
+  review: "Review", correct: "Correct", hygiene: "Hygiene", commit: "Commit", replan: "Re-plan",
 };
 
 function toolSummary(name: string, args: unknown): string {
@@ -50,6 +50,10 @@ export function renderEvent(e: RunEvent, indent = ""): string | undefined {
     }
     case "rate_limited":
       return `${indent}  ⏳ ${e.role} rate limited — waiting ${Math.round(e.waitMs / 1000)}s (retry ${e.attempt})`;
+    case "change":
+      return e.action === "received"
+        ? `${indent}  ✉ change ${e.change.id}${e.change.mode === "interrupt" ? " (interrupt)" : ""}: ${e.change.text.split("\n")[0]!.slice(0, 160)}`
+        : `${indent}  ✉ change ${e.change.id} ${e.action}${e.detail ? ` — ${e.detail}` : ""}`;
     case "agent": {
       const a = e.event;
       if (a.type === "tool_start" && a.toolName !== "submit_result") return `${indent}    ${a.role} → ${toolSummary(a.toolName, a.args)}`;

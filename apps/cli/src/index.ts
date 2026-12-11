@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { ConfigError, loadConfig, readEnvFile, writePiAgentDir } from "@factory/config";
 import { createFactoryPiRuntime } from "@factory/pi-runtime";
-import { findRunDir, runTask, taskWithAnswers, type RunMeta, type RunResult } from "@factory/orchestrator";
+import { createInterface } from "node:readline";
+import { ChangeInbox, findRunDir, runTask, taskWithAnswers, type RunMeta, type RunResult } from "@factory/orchestrator";
 import { checkOracles, contextRecall, loadTasks, runEval } from "./eval.ts";
 import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
@@ -142,7 +143,25 @@ async function main(argv: string[]): Promise<number> {
       const source = existsSync(values.repo) ? resolve(values.repo) : values.repo;
       const rt = await createFactoryPiRuntime(config);
       console.log(`Factory run on ${source} with ${config.llm.provider}/${config.llm.modelId}\n`);
+      // In a terminal, typing changes the run while it works: a line is a change request the running agent
+      // sees after its current step; a line starting with "!" interrupts that step and restarts it.
+      const changes = new ChangeInbox();
+      const typing = process.stdin.isTTY ? createInterface({ input: process.stdin, terminal: false }) : undefined;
+      if (typing) {
+        console.log("Type a change and press Enter to send it to the run (start with ! to interrupt the current step).\n");
+        typing.on("line", (line) => {
+          const interrupt = line.trimStart().startsWith("!");
+          const text = interrupt ? line.trimStart().slice(1) : line;
+          if (!text.trim()) return;
+          try {
+            changes.submit(text, { mode: interrupt ? "interrupt" : "steer", actor: "cli" });
+          } catch (err) {
+            console.log(`  ✉ not sent: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        });
+      }
       const result = await runTask({
+        changes,
         source,
         ...(values.branch ? { baseBranch: values.branch } : {}),
         task,
@@ -154,7 +173,7 @@ async function main(argv: string[]): Promise<number> {
           const line = renderEvent(e);
           if (line) console.log(line);
         },
-      });
+      }).finally(() => typing?.close());
       console.log(renderResult(result));
       return result.status === "committed" || result.status === "awaiting_approval" ? 0 : result.status === "needs_input" ? 2 : result.status === "failed" ? 1 : 3;
     }

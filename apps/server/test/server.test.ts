@@ -233,6 +233,39 @@ describe("web server API", { timeout: 180_000 }, () => {
     await manager.wait(live);
   });
 
+  it("takes a change request while a run works, shows it, and refuses one after the run ends", async () => {
+    let reads = 0;
+    const { api, finish, source } = await boot((c) => {
+      if (c.role === "triage") return submit(BRIEF);
+      if (c.role === "replanner") return submit({ approach: "Fix slugify.", units: [], notes: "Covered by U1." });
+      const users = c.req.body.messages.filter((m) => m.role === "user").map((m) => JSON.stringify(m.content)).join("\n");
+      if (c.role === "implementer" && !users.includes("[Change request C1")) {
+        reads++;
+        return { toolCalls: [{ name: "read", args: { path: "README.md" } }] }; // busy until the change arrives
+      }
+      return goodImplementer(c);
+    });
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, task: "Fix slugify" })).json;
+    while (reads === 0) await new Promise((r) => setTimeout(r, 50));
+
+    expect((await api("POST", `/runs/${runId}/changes`, { text: "x", mode: "sideways" })).status).toBe(400);
+    expect((await api("POST", `/runs/${runId}/changes`, { text: "  " })).status).toBe(400);
+    const sent = await api<{ id: string; mode: string }>("POST", `/runs/${runId}/changes`, { text: "Keep the old behaviour for empty strings." });
+    expect(sent.status).toBe(202);
+    expect(sent.json).toMatchObject({ id: "C1", mode: "steer" });
+    const live = (await api<RunDetail>("GET", `/runs/${runId}`)).json;
+    expect(live.changes?.[0]).toMatchObject({ id: "C1", text: "Keep the old behaviour for empty strings." });
+
+    const done = await finish(runId);
+    expect(done.status).toBe("awaiting_approval");
+    expect(done.actions.change).toBe(false);
+    expect(done.changes?.[0]).toMatchObject({ id: "C1", status: "applied", actor: expect.any(String) });
+    expect(done.changes?.[0]?.seenBy).toContain("implementer");
+    const late = await api<{ error: string }>("POST", `/runs/${runId}/changes`, { text: "one more" });
+    expect(late.status).toBe(409);
+    expect(late.json.error).toMatch(/follow-up run/);
+  });
+
   it("cancels a running run at the next stage boundary", async () => {
     let reads = 0;
     const { api, manager, source } = await boot((c) => {

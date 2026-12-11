@@ -34,6 +34,8 @@ export interface ReviewOutcome {
   head: string;
   verdict?: ValidationVerdict;
   lastRun?: CheckRun;
+  /** Stopped early: a change request arrived, so this review targets work that is about to change. */
+  superseded?: boolean;
 }
 
 export async function reviewAndCorrect(
@@ -55,8 +57,18 @@ export async function reviewAndCorrect(
   let verdict: ValidationVerdict | undefined;
   let lastRun: CheckRun | undefined;
   let round = 0;
+  let superseded = false;
+  // A change request not yet in the plan makes this review stale: stop, so the caller folds it in and
+  // reviews the changed work instead (never correct toward requirements the user just changed).
+  const stale = () => {
+    if (!ctx.changes.notInPlan().length) return false;
+    superseded = true;
+    ctx.emit({ type: "info", message: `change request ${ctx.changes.notInPlan().map((c) => c.id).join(", ")} arrived: stopping this review to fold it in first` });
+    return true;
+  };
 
   for (; ; round++) {
+    if (stale()) break;
     ctx.emit({ type: "stage", stage: "review", status: "start", detail: `round ${round + 1}: ${passes.join(", ")}` });
     await ctx.cleanTooling();
     const base = args.base ?? ctx.baseSha;
@@ -67,6 +79,7 @@ export async function reviewAndCorrect(
     const found: ReviewFinding[] = [];
     const passesWithIssues = new Set<ReviewPass>();
     for (const pass of passes) {
+      if (ctx.changes.notInPlan().length) break;
       const out = await ctx.agent(reviewerSpec(pass, args.brief), prompt);
       assertWorkspaceIntact(ctx);
       if (!out.ok) {
@@ -86,7 +99,7 @@ export async function reviewAndCorrect(
     if (round === 0) firstActionable = latest.length;
     ctx.emit({ type: "stage", stage: "review", status: latest.length ? "failed" : "done", detail: latest.length ? `${latest.length} blocking/major finding(s)` : `no blocking or major findings${notes.length ? ` (${notes.length} minor)` : ""}` });
 
-    if (latest.length === 0 || round >= maxRounds) break;
+    if (stale() || latest.length === 0 || round >= maxRounds) break;
 
     // ── Correction ──
     ctx.emit({ type: "stage", stage: "correct", status: "start", detail: `round ${round + 1}: ${latest.length} finding(s)` });
@@ -116,5 +129,6 @@ export async function reviewAndCorrect(
     head,
     ...(verdict ? { verdict } : {}),
     ...(lastRun ? { lastRun } : {}),
+    ...(superseded ? { superseded } : {}),
   };
 }

@@ -19,6 +19,8 @@ import type { Static, TSchema } from "typebox";
 import type { RunEvent, RunOptions, RunUsage, Stage } from "./types.ts";
 import { renderLessons, type LessonStore } from "./lessons.ts";
 import { WorkspaceRestoreError, withBaseTree, type Baseline } from "./baseline.ts";
+import { ChangeInbox, INTERRUPTED_NOTE, isSteerable, renderChanges, steerMessage, type ChangeRequest } from "./changes.ts";
+import type { TaskBrief } from "@factory/core";
 
 export interface RunContext {
   opts: RunOptions;
@@ -38,7 +40,15 @@ export interface RunContext {
   currentStage: Stage;
   emit(e: RunEvent): void;
   save(name: string, data: unknown): void;
-  /** Invoke an agent with rate-limit retry, event forwarding and usage accounting. */
+  /** Mid-run change requests (always present; stays empty unless the caller passed an inbox). */
+  changes: ChangeInbox;
+  /** The current task brief (set by triage; replaced when a mid-run change is folded in). */
+  brief?: TaskBrief;
+  /**
+   * Invoke an agent with rate-limit retry, event forwarding and usage accounting. Every change request
+   * so far is appended to the prompt; for roles that shape the work, new ones are steered into the live
+   * session, or (interrupt mode) the call is aborted and restarted with them.
+   */
   agent<S extends TSchema>(spec: AgentSpec<S>, prompt: string, customTools?: readonly CustomTool[]): Promise<AgentOutcome<Static<S>>>;
   /**
    * Run checks and emit their results. With `scope: "changed"`, only checks of projects the working
@@ -197,6 +207,24 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     ctx.emit({ type: "info", message: `installs/checks modify ${paths.length} file(s) on their own (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); they are kept out of the change` });
   };
 
+  const account = (role: string, out: AgentOutcome<unknown>) => {
+    ctx.usage.agentCalls++;
+    ctx.usage.inputTokens += out.usage.inputTokens;
+    ctx.usage.outputTokens += out.usage.outputTokens;
+    const llm = opts.rt.config.llm;
+    const r = (ctx.usage.byRole![role] ??= {
+      model: llm.roleModelIds[role.toLowerCase()] ?? llm.modelId,
+      calls: 0, failed: 0, inputTokens: 0, outputTokens: 0, invalidSubmissions: 0, reasks: 0, durationMs: 0,
+    });
+    r.calls++;
+    if (!out.ok) r.failed++;
+    r.inputTokens += out.usage.inputTokens;
+    r.outputTokens += out.usage.outputTokens;
+    r.invalidSubmissions += out.usage.invalidSubmissions;
+    r.reasks += out.usage.reasks;
+    r.durationMs += out.usage.durationMs;
+  };
+
   const ctx: RunContext = {
     opts,
     rt: opts.rt,
@@ -210,6 +238,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     exec: { toolDir: join(runDir, "tools") },
     usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, byRole: {} },
     currentStage: "prepare",
+    changes: opts.changes ?? new ChangeInbox(),
     emit(e) {
       // Cancellation is honoured at every stage boundary (agents also receive the abort signal).
       if (e.type === "stage" && e.status === "start" && opts.signal?.aborted) throw new RunCancelled();
@@ -221,35 +250,83 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       writeFileSync(join(artifacts, name), JSON.stringify(data, null, 2) + "\n");
     },
     async agent(spec, prompt, customTools) {
-      const out = await invokeWithRetry(
-        opts.rt,
-        spec,
-        { prompt, workspaceDir: ws, sessionDir: sessions, ...(customTools ? { customTools } : {}), ...(opts.signal ? { signal: opts.signal } : {}) },
-        {
-          onEvent: (event: AgentEvent) => {
-            if (event.type === "guard" && event.event.kind === "blocked") ctx.guardBlocks++;
-            ctx.emit({ type: "agent", event });
-          },
-          onRetry: (e) => ctx.emit({ type: "rate_limited", role: e.role, waitMs: e.waitMs, attempt: e.attempt }),
-          ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
-        },
-      );
-      ctx.usage.agentCalls++;
-      ctx.usage.inputTokens += out.usage.inputTokens;
-      ctx.usage.outputTokens += out.usage.outputTokens;
-      const llm = opts.rt.config.llm;
-      const r = (ctx.usage.byRole![spec.role] ??= {
-        model: llm.roleModelIds[spec.role.toLowerCase()] ?? llm.modelId,
-        calls: 0, failed: 0, inputTokens: 0, outputTokens: 0, invalidSubmissions: 0, reasks: 0, durationMs: 0,
-      });
-      r.calls++;
-      if (!out.ok) r.failed++;
-      r.inputTokens += out.usage.inputTokens;
-      r.outputTokens += out.usage.outputTokens;
-      r.invalidSubmissions += out.usage.invalidSubmissions;
-      r.reasks += out.usage.reasks;
-      r.durationMs += out.usage.durationMs;
-      return out;
+      const role = spec.role.toLowerCase();
+      const steerable = isSteerable(role);
+      // Lessons describe the repository, not this run's requests: the curator never sees changes.
+      const withChanges = role !== "curator";
+      for (let restart = 0; ; restart++) {
+        const shown = withChanges ? [...ctx.changes.all()] : [];
+        const arrived: ChangeRequest[] = []; // changes that come in during this call
+        const callAbort = new AbortController();
+        const onRunAbort = () => callAbort.abort();
+        if (opts.signal?.aborted) callAbort.abort();
+        opts.signal?.addEventListener("abort", onRunAbort, { once: true });
+        let interrupted = false;
+        const stopWatching = steerable
+          ? ctx.changes.onSubmit((c) => {
+              if (c.mode !== "interrupt" || interrupted) return;
+              interrupted = true;
+              ctx.emit({ type: "change", change: c, action: "interrupting", detail: `stopping the ${spec.role} to restart it with the change` });
+              callAbort.abort();
+            })
+          : () => {};
+        const steering = steerable
+          ? {
+              attach(deliver: (text: string) => void) {
+                // A retried invocation (after a rate limit) also gets the changes from earlier attempts.
+                for (const c of arrived) deliver(steerMessage(c));
+                return ctx.changes.onSubmit((c) => {
+                  if (c.mode === "interrupt") return;
+                  arrived.push(c);
+                  deliver(steerMessage(c));
+                  ctx.emit({ type: "change", change: c, action: "steering", detail: `sent to the running ${spec.role}; it sees it after its current step` });
+                });
+              },
+            }
+          : undefined;
+        let out: AgentOutcome<Static<typeof spec.outputSchema>>;
+        try {
+          out = await invokeWithRetry(
+            opts.rt,
+            spec,
+            {
+              prompt: `${restart ? INTERRUPTED_NOTE : ""}${prompt}${renderChanges(shown)}`,
+              workspaceDir: ws,
+              sessionDir: sessions,
+              ...(customTools ? { customTools } : {}),
+              signal: callAbort.signal,
+              ...(steering ? { steering } : {}),
+            },
+            {
+              onEvent: (event: AgentEvent) => {
+                if (event.type === "guard" && event.event.kind === "blocked") ctx.guardBlocks++;
+                ctx.emit({ type: "agent", event });
+              },
+              onRetry: (e) => ctx.emit({ type: "rate_limited", role: e.role, waitMs: e.waitMs, attempt: e.attempt }),
+              ...(opts.rateLimit ? { rateLimit: opts.rateLimit } : {}),
+            },
+          );
+        } finally {
+          stopWatching();
+          opts.signal?.removeEventListener("abort", onRunAbort);
+        }
+        account(spec.role, out);
+        // A change counts as seen by a role only when the result that role produced accounts for it.
+        if (shown.length && out.ok) ctx.changes.markSeen(shown.map((c) => c.id), role);
+        const steered = new Set(out.ok ? out.steered ?? [] : []);
+        const answered = arrived.filter((c) => steered.has(steerMessage(c)));
+        if (answered.length) {
+          ctx.changes.markSeen(answered.map((c) => c.id), role);
+          for (const c of answered) ctx.emit({ type: "change", change: c, action: "delivered", detail: `the ${spec.role} took it into account` });
+        }
+        // Interrupt (the user's Esc): restart this step with every change in its prompt. Edits made so far
+        // stay in the workspace; the restarted agent is told to check them.
+        if (interrupted && !opts.signal?.aborted && !out.ok && out.reason === "aborted" && restart < 5) {
+          ctx.emit({ type: "info", message: `${spec.role} interrupted by a change request; restarting it with the change` });
+          continue;
+        }
+        return out;
+      }
     },
     partialValidation: false,
     fullValidationRan: false,

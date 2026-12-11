@@ -42,6 +42,8 @@ export const api = {
   start: (repo: string, task: string, trusted = false, branch?: string) =>
     call<{ runId: string }>("POST", "/runs", { repo, task, trusted, ...(branch ? { branch } : {}) }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
+  /** Change what a running run is doing: "steer" reaches the agent after its current step; "interrupt" restarts that step. */
+  requestChange: (id: string, text: string, mode: "steer" | "interrupt") => call<{ id: string }>("POST", `/runs/${id}/changes`, { text, mode }),
   answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),
   retry: (id: string, guidance: string) => call<{ runId: string }>("POST", `/runs/${id}/retry`, { guidance }),
   accept: (id: string) => call<RunDetail>("POST", `/runs/${id}/accept`),

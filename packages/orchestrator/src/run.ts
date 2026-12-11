@@ -41,7 +41,8 @@ import { eagerBaseline, lazyBaseline } from "./baseline.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
 import { contextBudgetChars, DEFAULT_IDENTITY, newRunId, type RunMeta, type RunOptions, type RunResult, type RunStatus, type Stage, type UnitOutcome } from "./types.ts";
-import { executeUnits } from "./units.ts";
+import { executeUnits, type OnChanges, type UnitsResult } from "./units.ts";
+import { CHANGES_CLOSED, foldChanges, MAX_CHANGE_CYCLES, refreshBrief, settleChanges } from "./replan.ts";
 import { approveCommits, prepareCommitPlan } from "./commits.ts";
 import { saveRunState, type RunState } from "./state.ts";
 
@@ -65,6 +66,8 @@ export * from "./followup.ts";
 export * from "./commitplan.ts";
 export * from "./commits.ts";
 export * from "./push.ts";
+export * from "./changes.ts";
+export { MAX_CHANGE_CYCLES, CHANGES_CLOSED } from "./replan.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
 
 export async function runTask(opts: RunOptions): Promise<RunResult> {
@@ -73,11 +76,35 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
   for (const d of ["artifacts", "logs", "pi-sessions"]) mkdirSync(join(runDir, d), { recursive: true });
   try { pruneProjectEnvs(opts.rt.config.homeDir); } catch { /* best effort */ }
   const ctx = createRunContext({ opts, runId, runDir, identity: opts.identity ?? DEFAULT_IDENTITY });
+  // Change requests: kept on disk as they move (the UI and later runs read them), and announced.
+  const persistChanges = () => {
+    try {
+      ctx.save("change_requests.json", ctx.changes.all());
+    } catch { /* best effort: the run never fails over its change log */ }
+  };
+  const stopReceiving = ctx.changes.onSubmit((c) => {
+    persistChanges();
+    try {
+      ctx.emit({ type: "change", change: c, action: "received", detail: c.mode === "interrupt" ? "interrupting the current step" : "will be applied at the next step" });
+    } catch { /* emit never blocks a submission */ }
+  });
+  const stopUpdating = ctx.changes.onUpdate(persistChanges);
   let result: RunResult;
   try {
     result = await runPipeline(ctx);
   } finally {
+    ctx.changes.close("The run has finished. Send this as guidance for a follow-up run instead.");
+    stopReceiving();
+    stopUpdating();
     ctx.projectEnv?.release();
+  }
+  if (ctx.changes.all().length) {
+    result.changes = [...ctx.changes.all()];
+    const late = ctx.changes.unapplied();
+    if (late.length && !["cancelled", "failed"].includes(result.status)) {
+      ctx.emit({ type: "warn", message: `change request(s) ${late.map((c) => c.id).join(", ")} were not fully applied before the run ended; every agent after their arrival saw them, but the plan was not re-made for them` });
+    }
+    ctx.save("run_summary.json", { ...result, brief: undefined, plan: undefined });
   }
   // ── LEARN ── (after every run that got far enough to measure anything; never changes the outcome)
   if (ctx.lessons && result.status !== "cancelled" && !opts.signal?.aborted) {
@@ -240,7 +267,8 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     emit({ type: "stage", stage: "triage", status: "start" });
     const triage = await ctx.agent(triageSpec, renderTriagePrompt(opts.task, profile));
     if (!triage.ok) return fail("triage", `Triage agent produced no brief (${triage.reason}${triage.error ? `: ${triage.error}` : ""})`);
-    const brief = triage.value;
+    let brief = triage.value;
+    ctx.brief = brief;
     result.brief = brief;
     save("task_brief.json", brief);
     const blocking = brief.questions.filter((q) => q.blocking);
@@ -307,6 +335,11 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     });
 
     // ── TIER & PLAN ──────────────────────────────────────────────────────────
+    // Changes sent since triage started (and not steered into it) reshape the requirements before planning.
+    if (ctx.changes.notInBrief().length) {
+      brief = await refreshBrief(ctx, opts.task);
+      result.brief = brief;
+    }
     const floor = tierFloor(brief, { files: explorerTargets.length + (exploration?.newFiles.length ?? 0), newFiles: exploration?.newFiles.length ?? 0 });
     const tier: Tier = maxTier(brief.tier, floor.tier);
     result.tier = tier;
@@ -337,42 +370,91 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       plan = planOut.value;
       emit({ type: "stage", stage: "plan", status: "done", detail: plan.units.map((u) => `${u.id} ${u.title}`).join(" | ") });
     }
+    // Tier S has no planner: its single unit is the brief, so the plan holds whatever the brief holds.
+    if (tier === "S") ctx.changes.markSeen(ctx.changes.all().filter((c) => c.seenBy.includes("triage")).map((c) => c.id), "planner");
+    settleChanges(ctx, "included in the plan");
     result.plan = plan;
     save("plan.json", { tier, floorReasons: floor.reasons, plan });
 
     // ── UNITS ────────────────────────────────────────────────────────────────
-    const units = milestoneRun
-      ? milestoneRun.units
-      : await executeUnits(ctx, { task: opts.task, brief, plan, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), ...(scaffoldOutcome ? { start: scaffoldOutcome } : {}) });
-    result.units = units.outcomes;
-    if (units.verdict) result.validation = units.verdict;
-    if (!units.ok) {
-      if (units.error?.startsWith("Implementer failed")) return fail("implement", units.error);
+    // Before every unit (and after the last), a change request the plan does not hold yet is folded in:
+    // re-triage, then re-plan what is left. The workspace is exactly the last snapshot at that point.
+    const onChanges: OnChanges = (st) => foldChanges(ctx, { task: opts.task, plan: st.plan, tier, outcomes: st.outcomes, remaining: st.remaining, context: contextFor(query) });
+    const unitsFailed = async (u: UnitsResult) => {
+      if (u.error?.startsWith("Implementer failed")) return fail("implement", u.error);
       const diff = await stageAndDiff(ws);
-      return finish("escalated", { error: `${units.error}. Completed units are kept as snapshots; the workspace holds the last good state.`, filesChanged: diff.files, diffStat: diff.stat });
-    }
+      return finish("escalated", { error: `${u.error}. Completed units are kept as snapshots; the workspace holds the last good state.`, filesChanged: diff.files, diffStat: diff.stat });
+    };
+    let units = milestoneRun
+      ? milestoneRun.units
+      : await executeUnits(ctx, { task: opts.task, brief, plan, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), ...(scaffoldOutcome ? { start: scaffoldOutcome } : {}), onChanges });
+    const adopt = (u: UnitsResult) => {
+      result.units = u.outcomes;
+      if (u.verdict) result.validation = u.verdict;
+      if (u.plan && u.plan !== plan && u !== milestoneRun?.units) plan = u.plan;
+      if (ctx.brief && ctx.brief !== brief) brief = ctx.brief;
+      result.plan = plan;
+      result.brief = brief;
+      save("plan.json", { tier, floorReasons: floor.reasons, plan });
+    };
+    adopt(units);
+    if (!units.ok) return unitsFailed(units);
     let head = units.head;
-    if (units.outcomes.every((u) => u.status === "empty")) return finish("no_changes", { error: "No unit made any change." });
+    if (units.outcomes.every((u) => u.status === "empty") && !ctx.changes.unapplied().length) return finish("no_changes", { error: "No unit made any change." });
 
-    // ── REVIEW ⇄ CORRECT ── (milestones were already reviewed one by one)
-    if (milestoneRun) {
-      if (opts.review !== "off") {
-        result.review = milestoneRun.review;
-        save("review_summary.json", milestoneRun.review);
-      }
-    } else if (opts.review !== "off") {
-      const newFiles = plan.units.flatMap((u) => u.newFiles);
-      // Size review by the change actually made, not the predicted tier: one unit touching at most two
-      // source files gets the single combined pass.
-      const sourceFilesChanged = new Set(units.outcomes.flatMap((u) => u.files.map((f) => f.path)).filter((p) => !isTestFile(p)));
-      const reviewTier: Tier = plan.units.length === 1 && sourceFilesChanged.size <= 2 ? "S" : tier;
-      if (reviewTier !== tier) emit({ type: "info", message: `small change (${sourceFilesChanged.size} source file(s)): single combined review pass` });
-      const rev = await reviewAndCorrect(ctx, { brief, plan, tier: reviewTier, head, newFiles });
-      result.review = rev.summary;
-      head = rev.head;
-      if (rev.verdict) result.validation = rev.verdict;
-      save("review_summary.json", rev.summary);
+    // ── REVIEW ⇄ CORRECT, then fold in late change requests ──
+    // A change that arrives after the planned units (or during review) gets its own round: re-triage,
+    // re-plan with all finished work in view, implement what is left, and review the whole change again.
+    // The inbox closes once nothing is pending, before final validation and commit preparation.
+    // Milestones were already reviewed one by one.
+    if (milestoneRun && opts.review !== "off") {
+      result.review = milestoneRun.review;
+      save("review_summary.json", milestoneRun.review);
     }
+    let needsReview = !milestoneRun;
+    for (let cycle = 0; ; cycle++) {
+      // Skipped while a change is pending: it is folded in first, then the changed work is reviewed.
+      if (needsReview && opts.review !== "off" && !ctx.changes.notInPlan().length) {
+        const newFiles = plan.units.flatMap((u) => u.newFiles);
+        // Size review by the change actually made, not the predicted tier: one unit touching at most two
+        // source files gets the single combined pass.
+        const sourceFilesChanged = new Set(units.outcomes.flatMap((u) => u.files.map((f) => f.path)).filter((p) => !isTestFile(p)));
+        const reviewTier: Tier = plan.units.length === 1 && sourceFilesChanged.size <= 2 ? "S" : tier === "XL" ? "L" : tier;
+        if (reviewTier !== tier) emit({ type: "info", message: `small change (${sourceFilesChanged.size} source file(s)): single combined review pass` });
+        const rev = await reviewAndCorrect(ctx, { brief, plan, tier: reviewTier, head, newFiles });
+        if (!rev.superseded || !result.review) result.review = rev.summary;
+        head = rev.head;
+        if (rev.verdict) result.validation = rev.verdict;
+        save("review_summary.json", result.review);
+        needsReview = !!rev.superseded;
+      }
+      if (ctx.changes.closeIfSettled(CHANGES_CLOSED)) break;
+      if (cycle >= MAX_CHANGE_CYCLES) {
+        ctx.changes.close(CHANGES_CLOSED);
+        emit({ type: "warn", message: `change request(s) ${ctx.changes.unapplied().map((c) => c.id).join(", ")} came in after ${MAX_CHANGE_CYCLES} rounds of changes and were not folded in; send them as guidance for a follow-up run` });
+        break;
+      }
+      // Fold the pending changes into everything finished so far and implement what is left.
+      const folded = await foldChanges(ctx, { task: opts.task, plan, tier, outcomes: units.outcomes, remaining: [], context: contextFor(query) });
+      if (!folded) {
+        // Brief and plan already hold every change (e.g. steered into the planner): just record that.
+        settleChanges(ctx, "already in the brief and plan");
+        continue;
+      }
+      // New requirements need a fresh review even when no code changes (requirements coverage).
+      if (folded.brief !== brief || folded.remaining.length) needsReview = true;
+      brief = folded.brief;
+      plan = folded.plan;
+      if (folded.remaining.length) {
+        units = await executeUnits(ctx, { task: opts.task, brief, plan, explorerRelated, ...(explorerNotes ? { explorerNotes } : {}), resume: { head, outcomes: units.outcomes }, units: folded.remaining, onChanges });
+        adopt(units);
+        if (!units.ok) return unitsFailed(units);
+        head = units.head;
+      } else {
+        adopt(units);
+      }
+    }
+    if (units.outcomes.every((u) => u.status === "empty")) return finish("no_changes", { error: "No unit made any change." });
 
     // ── FINAL VALIDATION (when earlier checks were scoped to touched projects) ──
     if (ctx.partialValidation) {

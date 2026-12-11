@@ -38,6 +38,7 @@ export const STAGES = [
   { id: "branch", label: "Branch" },
   { id: "explore", label: "Explore" },
   { id: "plan", label: "Plan" },
+  { id: "replan", label: "Re-plan" },
   { id: "implement", label: "Implement" },
   { id: "validate", label: "Validate" },
   { id: "analyze_failure", label: "Diagnose" },
@@ -48,7 +49,7 @@ export const STAGES = [
   { id: "learn", label: "Learn" },
 ] as const;
 
-const OPTIONAL = new Set(["bootstrap", "explore", "plan", "analyze_failure", "correct", "learn"]);
+const OPTIONAL = new Set(["bootstrap", "explore", "plan", "replan", "analyze_failure", "correct", "learn"]);
 
 /** The phase each event belongs to: the innermost stage still open when it was emitted ("" before any). */
 export function phasesOf(events: StreamEvent[]): string[] {
@@ -156,6 +157,7 @@ function describe(e: StreamEvent, detailed: boolean): Line | undefined {
         const text = String(a.text ?? "").trim();
         return { cls: "say", text: `    ${a.role} says: ${text.split("\n")[0]!.slice(0, 200)}`, ...(text.length > 200 || text.includes("\n") ? { body: text } : {}) };
       }
+      if (a.type === "steered") return { cls: "change", text: `    ${a.role} received the change request` };
       if (a.type === "reask") return { cls: "warn", text: `    ${a.role} did not submit a result, asked again (attempt ${a.attempt})` };
       if (a.type === "turn") {
         const used = a.contextTokens ?? 0;
@@ -168,6 +170,13 @@ function describe(e: StreamEvent, detailed: boolean): Line | undefined {
         return undefined;
       }
       return undefined;
+    }
+    case "change": {
+      const c = e.change as { id: string; text: string; mode: string };
+      const icon: Record<string, string> = { received: "✉", steering: "↪", interrupting: "⏸", delivered: "✓", applied: "✓", rejected: "✕" };
+      const action = String(e.action);
+      const head = action === "received" ? `change ${c.id}${c.mode === "interrupt" ? " (interrupt)" : ""} received: ${c.text.split("\n")[0]!.slice(0, 160)}` : `change ${c.id} ${action}`;
+      return { cls: action === "rejected" ? "fail" : "change", text: `  ${icon[action] ?? "·"} ${head}${e.detail ? ` — ${String(e.detail)}` : ""}` };
     }
     case "run_end":
       return { cls: "stage", text: `■ Run ended: ${String(e.status)}${e.error ? ` — ${String(e.error)}` : ""}` };

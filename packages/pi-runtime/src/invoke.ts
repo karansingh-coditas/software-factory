@@ -50,6 +50,17 @@ export interface InvokeInput {
   /** Extra factory tools for this invocation; they are added to the guard's allowlist. */
   customTools?: readonly CustomTool[];
   signal?: AbortSignal;
+  /**
+   * Messages from the user that arrive while the agent works (mid-run change requests). The session
+   * delivers them after the current tool call, like a user typing into a running coding agent.
+   */
+  steering?: SteeringChannel;
+}
+
+/** Source of live user messages for a running session. */
+export interface SteeringChannel {
+  /** Called once the session is live; `deliver` queues a message. Returns a detach function. */
+  attach(deliver: (text: string) => void): () => void;
 }
 
 export type AgentEvent =
@@ -59,7 +70,9 @@ export type AgentEvent =
   /** One model reply: why it stopped and how full the context was (tokens sent + written). */
   | { type: "turn"; role: string; stopReason: string; contextTokens: number; outputTokens: number; contextWindow: number }
   | { type: "guard"; role: string; event: GuardEvent }
-  | { type: "reask"; role: string; attempt: number };
+  | { type: "reask"; role: string; attempt: number }
+  /** A user message (mid-run change request) reached the model. */
+  | { type: "steered"; role: string; text: string };
 
 /**
  * Tool-call budget for a role: FACTORY_MAX_TOOL_CALLS_<ROLE> when set (an exact role such as "triage",
@@ -87,10 +100,17 @@ export interface AgentUsage {
   reasks: number;
 }
 
+interface OutcomeBase {
+  usage: AgentUsage;
+  sessionFile?: string;
+  /** Steering messages the agent received before it produced the result it returns. */
+  steered?: string[];
+}
+
 export type AgentOutcome<T> =
-  | { ok: true; value: T; usage: AgentUsage; sessionFile?: string }
-  | { ok: false; reason: "no_result" | "aborted"; error?: string; usage: AgentUsage; sessionFile?: string }
-  | { ok: false; reason: "error"; error: string; errorKind: ProviderErrorKind; usage: AgentUsage; sessionFile?: string };
+  | ({ ok: true; value: T } & OutcomeBase)
+  | ({ ok: false; reason: "no_result" | "aborted"; error?: string } & OutcomeBase)
+  | ({ ok: false; reason: "error"; error: string; errorKind: ProviderErrorKind } & OutcomeBase);
 
 export interface InvokeOptions {
   submitReasks?: number;
@@ -98,6 +118,9 @@ export interface InvokeOptions {
 }
 
 const REASK = `You have not called ${SUBMIT_TOOL_NAME} yet. Call ${SUBMIT_TOOL_NAME} now with your result. Do not reply with plain text.`;
+const RESUBMIT = `The message above arrived after you had already submitted a result. Apply it now, then call ${SUBMIT_TOOL_NAME} again with your updated result.`;
+/** Rounds of "you missed a steering message" prompts per invocation (each round takes all pending ones). */
+const MAX_STEER_ROUNDS = 5;
 
 export async function invokeAgent<S extends TSchema>(
   rt: FactoryPiRuntime,
@@ -168,12 +191,27 @@ export async function invokeAgent<S extends TSchema>(
     settingsManager,
   });
 
+  // Steering bookkeeping. A message counts as answered only when it reached the model before the result
+  // that is finally returned was submitted; otherwise the agent is prompted again (below).
+  const steerQueued: string[] = [];
+  const steerDelivered = new Map<string, number>();
+  let seq = 0;
+  let submitSeq = -1;
   let invalidSubmissions = 0;
   let gaveUp = false;
   const maxInvalid = spec.maxInvalidSubmissions ?? 4;
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
+    if (e.type === "message_start" && e.message.role === "user") {
+      const content = e.message.content;
+      const text = typeof content === "string" ? content : content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+      if (steerQueued.includes(text) && !steerDelivered.has(text)) {
+        steerDelivered.set(text, ++seq);
+        emit({ type: "steered", role: spec.role, text: redact(text, rt.knownSecrets) });
+      }
+    }
     if (e.type === "tool_execution_start") emit({ type: "tool_start", role: spec.role, toolName: e.toolName, args: e.args });
     else if (e.type === "tool_execution_end") {
+      if (e.toolName === SUBMIT_TOOL_NAME && !e.isError) submitSeq = ++seq;
       // Pi validates arguments against the schema before execute(); both kinds of rejection surface here.
       if (e.toolName === SUBMIT_TOOL_NAME && e.isError) {
         invalidSubmissions++;
@@ -205,6 +243,12 @@ export async function invokeAgent<S extends TSchema>(
   });
   const onAbort = () => void session.abort();
   input.signal?.addEventListener("abort", onAbort, { once: true });
+  const detachSteering = input.steering?.attach((text) => {
+    if (steerQueued.includes(text)) return;
+    steerQueued.push(text);
+    // While idle (between prompts, or already finished) the message is sent by the loop below instead.
+    if (session.isStreaming) void session.steer(text).catch(() => {});
+  });
 
   let reasks = 0;
   const usage = (): AgentUsage => {
@@ -228,30 +272,63 @@ export async function invokeAgent<S extends TSchema>(
     return redact(last.errorMessage ?? "provider request failed (no error message)", rt.knownSecrets);
   };
 
-  try {
-    await session.prompt(input.prompt);
-    const maxReasks = opts.submitReasks ?? 2;
-    let error = providerError();
+  const answered = () => steerQueued.filter((t) => {
+    const d = steerDelivered.get(t);
+    return d !== undefined && (capture.value === undefined || d < submitSeq);
+  });
+  const base = (): OutcomeBase => ({ usage: usage(), sessionFile: sessionFile(), ...(steerQueued.length ? { steered: answered() } : {}) });
+  const maxReasks = opts.submitReasks ?? 2;
+  let error: string | undefined;
+  const untilSubmitted = async () => {
+    error = providerError();
     while (capture.value === undefined && !error && !gaveUp && reasks < maxReasks && !input.signal?.aborted) {
       reasks++;
       emit({ type: "reask", role: spec.role, attempt: reasks });
       await session.prompt(REASK);
       error = providerError();
     }
-    if (input.signal?.aborted) return { ok: false, reason: "aborted", usage: usage(), sessionFile: sessionFile() };
+  };
+
+  try {
+    await session.prompt(input.prompt);
+    await untilSubmitted();
+    // Steering that never reached the model (it arrived while the session was idle, or as the agent
+    // finished), or reached it only after the result was submitted: that result may ignore it, so the
+    // agent continues with it and resubmits. The earlier result is kept if no new one comes.
+    for (let round = 0; round < MAX_STEER_ROUNDS && !error && !gaveUp && !input.signal?.aborted; round++) {
+      const undelivered = steerQueued.filter((t) => !steerDelivered.has(t));
+      const late = capture.value !== undefined && steerQueued.some((t) => steerDelivered.has(t) && steerDelivered.get(t)! > submitSeq);
+      if (!undelivered.length && !late) break;
+      session.clearQueue();
+      const previous = capture.value;
+      capture.value = undefined;
+      for (const t of undelivered) {
+        steerDelivered.set(t, ++seq);
+        emit({ type: "steered", role: spec.role, text: redact(t, rt.knownSecrets) });
+      }
+      await session.prompt([...undelivered, previous !== undefined ? RESUBMIT : ""].filter(Boolean).join("\n\n"));
+      await untilSubmitted();
+      if (capture.value === undefined && previous !== undefined && !input.signal?.aborted) {
+        capture.value = previous;
+        submitSeq = ++seq; // keep the earlier result; the message was shown, so it counts as answered
+        break;
+      }
+    }
+    if (input.signal?.aborted) return { ok: false, reason: "aborted", ...base() };
     if (capture.value === undefined && gaveUp) {
-      return { ok: false, reason: "no_result", error: `gave up after ${invalidSubmissions} rejected submissions`, usage: usage(), sessionFile: sessionFile() };
+      return { ok: false, reason: "no_result", error: `gave up after ${invalidSubmissions} rejected submissions`, ...base() };
     }
     if (capture.value === undefined && error) {
-      return { ok: false, reason: "error", error, errorKind: classifyProviderError(error), usage: usage(), sessionFile: sessionFile() };
+      return { ok: false, reason: "error", error, errorKind: classifyProviderError(error), ...base() };
     }
-    if (capture.value === undefined) return { ok: false, reason: "no_result", usage: usage(), sessionFile: sessionFile() };
-    return { ok: true, value: capture.value, usage: usage(), sessionFile: sessionFile() };
+    if (capture.value === undefined) return { ok: false, reason: "no_result", ...base() };
+    return { ok: true, value: capture.value, ...base() };
   } catch (err) {
     const message = redact(err instanceof Error ? err.message : String(err), rt.knownSecrets);
-    if (input.signal?.aborted) return { ok: false, reason: "aborted", error: message, usage: usage(), sessionFile: sessionFile() };
-    return { ok: false, reason: "error", error: message, errorKind: classifyProviderError(message), usage: usage(), sessionFile: sessionFile() };
+    if (input.signal?.aborted) return { ok: false, reason: "aborted", error: message, ...base() };
+    return { ok: false, reason: "error", error: message, errorKind: classifyProviderError(message), ...base() };
   } finally {
+    detachSteering?.();
     input.signal?.removeEventListener("abort", onAbort);
     unsubscribe();
     session.dispose();

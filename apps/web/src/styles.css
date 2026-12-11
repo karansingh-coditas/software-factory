@@ -150,6 +150,12 @@ button.step:not(:disabled):hover { border-color: currentColor; }
 .log .tool { color: var(--muted); }
 .log.detailed { max-height: 640px; }
 .log .say { color: var(--info); }
+.log .change { color: var(--accent); font-weight: 600; }
+
+.changes-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.changes-list li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.changes-list .text { white-space: pre-wrap; word-break: break-word; }
+.change-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .log .linkish { margin-left: 8px; background: none; border: 0; padding: 0; color: var(--info); font: inherit; text-decoration: underline; cursor: pointer; }
 .log .log-body { margin: 4px 0 6px 2ch; padding: 8px; max-height: 360px; overflow: auto; background: var(--panel); border-radius: 6px; color: var(--text, inherit); white-space: pre-wrap; word-break: break-word; font-size: 11.5px; }
 

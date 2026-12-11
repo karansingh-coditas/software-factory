@@ -12,6 +12,11 @@ npm run factory -- serve             # → http://127.0.0.1:4317
 
 - **Start runs** from a form (repository URL or local path + what should change).
 - **Watch them live**: stage timeline, activity log (optionally every agent tool call), brief and assumptions, plan and per-unit results, review findings, and the diff.
+- **Change the request while it runs** (like typing to a coding agent mid-task, or pressing Esc first):
+  - *Send change*: the running agent gets your message after its current step.
+  - *Interrupt & apply now*: stops the current step and restarts it with your change. Edits already made are kept, and the restarted agent is told to check them.
+
+  Either way, at the next safe point (before each work unit, before and during review) the factory re-triages and re-plans the remaining work. That can add units, drop units, or change finished work. Reviewers check against the updated requirements, and every later agent sees all your changes. Changes are accepted until final checks and commit preparation begin; after that, use a follow-up run. API: `POST /api/runs/:id/changes {"text", "mode": "steer"|"interrupt"}`. CLI: while `factory run` is running in a terminal, type a line and press Enter (start it with `!` to interrupt).
 - **Decide** where the factory needs a human:
   - *Questions* — pick an option (the recommended one is preselected) or write your own answer; a follow-up run starts with the answers.
   - *Escalations* — accept the change as-is (blocking findings stay recorded in the commit message), or retry with guidance.

@@ -30,7 +30,7 @@ export const BRIEF = {
 export const FIX_EDIT = { path: "src/strings.js", edits: [{ oldText: '.replace(/^-/, "");', newText: '.replace(/^-+|-+$/g, "");' }] };
 
 export interface Conversation {
-  role: "triage" | "explorer" | "planner" | "analyst" | "reviewer" | "composer" | "curator" | "architect" | "implementer";
+  role: "triage" | "explorer" | "planner" | "replanner" | "analyst" | "reviewer" | "composer" | "curator" | "architect" | "implementer";
   /** Review pass for reviewers ("combined", "requirements", ...). */
   pass?: string;
   toolResults: string[];
@@ -48,6 +48,7 @@ export function parse(req: RecordedRequest): Conversation {
   const reviewer = /You are a (\w+) reviewer/.exec(system);
   const role: Conversation["role"] = system.includes("Triage agent") ? "triage"
     : system.includes("Explorer agent") ? "explorer"
+    : system.includes("Replanner agent") ? "replanner"
     : system.includes("Planner agent") ? "planner"
     : system.includes("Failure Analyst") ? "analyst"
     : reviewer ? "reviewer"

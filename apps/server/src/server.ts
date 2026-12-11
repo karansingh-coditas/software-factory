@@ -219,6 +219,14 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         deleteArchivedRun(dir, WEB_ACTOR()).removed.catch((e: Error) => console.warn(`Could not fully remove run ${id}: ${e.message}`));
         return send(res, 200, { ok: true });
       }
+      case "POST /runs/:id/changes": {
+        // A change request while the run works: "steer" (default) or "interrupt" (stop the current step).
+        const body = await readBody(req);
+        const mode = body.mode === undefined ? "steer" : body.mode;
+        if (mode !== "steer" && mode !== "interrupt") throw new HttpError(400, 'mode must be "steer" or "interrupt"');
+        const change = manager.requestChange(id, str(body.text, "text"), { mode, actor: WEB_ACTOR() });
+        return send(res, 202, change);
+      }
       case "POST /runs/:id/cancel":
         if (!manager.cancel(id)) throw new HttpError(409, "Run is not running");
         return send(res, 202, { ok: true });

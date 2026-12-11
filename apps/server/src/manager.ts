@@ -4,7 +4,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { newRunId, runTask, type RunEvent, type RunOptions, type RunResult, type Stage } from "@factory/orchestrator";
+import { ChangeInbox, ChangeRejected, newRunId, runTask, type ChangeMode, type ChangeRequest, type RunEvent, type RunOptions, type RunResult, type Stage } from "@factory/orchestrator";
 import type { FactoryPiRuntime } from "@factory/pi-runtime";
 
 /** Everything the UI streams: orchestrator events plus the server's own end-of-run marker. */
@@ -12,6 +12,7 @@ export type StreamEvent = (RunEvent | { type: "run_end"; status: string; error?:
 
 interface ActiveRun {
   controller: AbortController;
+  changes: ChangeInbox;
   events: StreamEvent[];
   listeners: Set<(e: StreamEvent) => void>;
   stage: Stage | undefined;
@@ -72,7 +73,7 @@ export class RunManager {
     if (this.active.size >= max) throw new HttpError(429, `At most ${max} runs can execute at once; wait for one to finish.`);
     const runId = newRunId();
     const controller = new AbortController();
-    const run: ActiveRun = { controller, events: [], listeners: new Set(), stage: undefined, done: Promise.resolve(undefined as never) };
+    const run: ActiveRun = { controller, changes: new ChangeInbox(), events: [], listeners: new Set(), stage: undefined, done: Promise.resolve(undefined as never) };
     this.active.set(runId, run);
     const runDir = join(this.homeDir, "runs", runId);
 
@@ -91,6 +92,7 @@ export class RunManager {
       ...(req.trusted ? { trusted: true } : {}),
       ...(req.actor ? { actor: req.actor } : {}),
       signal: controller.signal,
+      changes: run.changes,
       onEvent: (e) => {
         if (e.type === "stage" && e.status === "start") run.stage = e.stage;
         publish({ ...e, at: new Date().toISOString() });
@@ -123,6 +125,27 @@ export class RunManager {
     if (!run) return undefined;
     run.listeners.add(onEvent);
     return { replay: [...run.events], unsubscribe: () => run.listeners.delete(onEvent) };
+  }
+
+  /**
+   * Send a change request to a running run (like typing to a coding agent while it works). "steer" goes to
+   * the running agent after its current step; "interrupt" stops that agent and restarts it with the change.
+   */
+  requestChange(runId: string, text: string, opts: { mode?: ChangeMode; actor?: string } = {}): ChangeRequest {
+    const run = this.active.get(runId);
+    if (!run) throw new HttpError(409, "The run is not running; send this as guidance for a follow-up run instead");
+    try {
+      return run.changes.submit(text, opts);
+    } catch (e) {
+      if (e instanceof ChangeRejected) throw new HttpError(409, e.message);
+      throw e;
+    }
+  }
+
+  /** Change requests of an active run (undefined when not active). */
+  changesOf(runId: string): { changes: readonly ChangeRequest[]; open: boolean } | undefined {
+    const run = this.active.get(runId);
+    return run ? { changes: run.changes.all(), open: !run.changes.closed } : undefined;
   }
 
   cancel(runId: string): boolean {

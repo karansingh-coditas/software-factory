@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HumanQuestion, Plan, TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
-import { archiveInfo, parseGitHubRemote, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
+import { archiveInfo, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
 import type { RunManager } from "./manager.ts";
 
@@ -68,6 +68,8 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
   const commitPlan = readJson<CommitPlan>(join(dir, "commit_plan.json"));
   const running = item.status === "running";
   const status = item.status;
+  const live = manager.changesOf(runId);
+  const changes = (live?.changes ?? readJson<ChangeRequest[]>(art("change_requests.json")) ?? []).map((c) => ({ ...c, status: changeStatus(c) }));
 
   let commits: RunDetail["commits"];
   if (state?.commits?.length) {
@@ -92,6 +94,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(review ? { review, findings: [...review.remaining, ...review.notes] } : {}),
     ...(questions.length ? { questions } : {}),
     ...(commitPlan ? { commitPlan } : {}),
+    ...(changes.length ? { changes } : {}),
     ...(state?.escalation ? { escalation: state.escalation } : {}),
     ...(commits ? { commits } : {}),
     ...(state?.pushedAt ? { pushedAt: state.pushedAt } : {}),
@@ -104,6 +107,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(summary?.baselineFailures?.length ? { baselineFailures: summary.baselineFailures } : {}),
     ...(summary?.sandbox ? { sandbox: summary.sandbox } : {}),
     actions: {
+      change: running && !!live?.open,
       answer: status === "needs_input" && questions.length > 0,
       accept: status === "escalated" && !!state?.escalation,
       retry: ["escalated", "failed", "validation_failed", "no_changes", "cancelled", "blocked_by_hygiene"].includes(status),

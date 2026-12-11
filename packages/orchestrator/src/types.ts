@@ -6,7 +6,9 @@ import type { HygieneFinding, ValidationVerdict } from "@factory/validation";
 
 export type Stage =
   | "prepare" | "analyze" | "triage" | "branch" | "explore" | "plan"
-  | "bootstrap" | "implement" | "validate" | "analyze_failure" | "review" | "correct" | "hygiene" | "commit" | "learn";
+  | "bootstrap" | "implement" | "validate" | "analyze_failure" | "review" | "correct" | "hygiene" | "commit" | "learn"
+  /** Folding a mid-run change request into the brief and the remaining plan. */
+  | "replan";
 
 export type RunEvent =
   | { type: "stage"; stage: Stage; status: "start" | "done" | "failed"; detail?: string }
@@ -15,7 +17,12 @@ export type RunEvent =
   | { type: "agent"; event: AgentEvent }
   | { type: "rate_limited"; role: string; waitMs: number; attempt: number }
   | { type: "check"; label: string; result: { id?: string; kind: string; command: string; ok: boolean; durationMs: number } }
-  | { type: "finding"; round: number; finding: ReviewFinding };
+  | { type: "finding"; round: number; finding: ReviewFinding }
+  /**
+   * A mid-run change request moved: received, steered into / interrupting a running agent, delivered
+   * (an agent took it into account), applied (brief and remaining plan updated), or rejected.
+   */
+  | { type: "change"; change: import("./changes.ts").ChangeRequest; action: "received" | "steering" | "interrupting" | "delivered" | "applied" | "rejected"; detail?: string };
 
 export type RunStatus =
   /** Reviewed and validated; a commit plan awaits the user's approval (default end of `factory run`). */
@@ -84,6 +91,8 @@ export interface RunResult {
   learning?: import("./learn.ts").LearningSummary;
   hygiene?: HygieneFinding[];
   questions?: TaskBrief["questions"];
+  /** Change requests the user sent while the run was in progress. */
+  changes?: import("./changes.ts").ChangeRequest[];
   error?: string;
   usage: RunUsage;
   durationMs: number;
@@ -163,6 +172,8 @@ export interface RunOptions {
   containerEngine?: "docker" | "podman" | null;
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
+  /** Where mid-run change requests arrive (the server keeps one per active run). */
+  changes?: import("./changes.ts").ChangeInbox;
 }
 
 /** Written when a run starts (runs/<id>/meta.json): enough to list and describe any run. */

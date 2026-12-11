@@ -22,12 +22,16 @@ import { changedBetween, diffBetween, git, restoreWorkspace, revParse, snapshotW
 import { compareToBaseline, passed, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
 import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { contextBudgetChars, type UnitOutcome } from "./types.ts";
+import type { Folded } from "./replan.ts";
 
 export interface UnitsResult {
   ok: boolean;
   outcomes: UnitOutcome[];
   /** Commit of the last good snapshot (the base commit if no unit completed). */
   head: string;
+  /** The plan and brief as executed: different from the input when a change request was folded in. */
+  plan?: Plan;
+  brief?: TaskBrief;
   verdict?: ValidationVerdict;
   lastRun?: CheckRun;
   error?: string;
@@ -37,9 +41,26 @@ function failingResults(run: CheckRun, verdict: ValidationVerdict): CommandResul
   return run.results.filter((r) => verdict.newFailures.some((f) => f.id === r.id));
 }
 
+/** Called at each checkpoint (before a unit, and after the last) when a change request is not in the plan yet. */
+export type OnChanges = (state: { plan: Plan; brief: TaskBrief; outcomes: readonly UnitOutcome[]; remaining: readonly WorkUnit[] }) => Promise<Folded | undefined>;
+
 export async function executeUnits(
   ctx: RunContext,
-  args: { task: string; brief: TaskBrief; plan: Plan; explorerRelated: string[]; explorerNotes?: string; /** A unit already done before planning (a new project's scaffold, U0). */ start?: UnitOutcome },
+  args: {
+    task: string;
+    brief: TaskBrief;
+    plan: Plan;
+    explorerRelated: string[];
+    explorerNotes?: string;
+    /** A unit already done before planning (a new project's scaffold, U0). */
+    start?: UnitOutcome;
+    /** Continue after earlier work (a change request folded in after the planned units): its units, then `units`. */
+    resume?: { head: string; outcomes: UnitOutcome[] };
+    /** Units to run (default: all of plan.units). */
+    units?: WorkUnit[];
+    /** Fold mid-run change requests into the remaining units. */
+    onChanges?: OnChanges;
+  },
 ): Promise<UnitsResult> {
   const { ws, rk, profile, checks = [], baseline } = ctx;
   if (!rk || !profile || !baseline || !ctx.baseSha) throw new Error("executeUnits called before analysis");
@@ -57,17 +78,36 @@ export async function executeUnits(
     onRun: (kind, ok) => ctx.emit({ type: "info", message: `agent ran ${kind}: ${ok ? "pass" : "fail"}` }),
   });
 
-  const outcomes: UnitOutcome[] = args.start ? [args.start] : [];
-  const done: { unit: WorkUnit; summary: string }[] = [];
-  let head = args.start?.snapshot ? (await revParse(ws, args.start.snapshot))! : ctx.baseSha;
+  const outcomes: UnitOutcome[] = args.resume ? [...args.resume.outcomes] : args.start ? [args.start] : [];
+  let plan = args.plan;
+  let brief = args.brief;
+  const done: { unit: WorkUnit; summary: string }[] = outcomes
+    .filter((o) => o.status === "done")
+    .flatMap((o) => {
+      const u = plan.units.find((x) => x.id === o.unitId);
+      return u ? [{ unit: u, summary: o.result?.summary ?? o.title }] : [];
+    });
+  let head = args.resume ? args.resume.head : args.start?.snapshot ? (await revParse(ws, args.start.snapshot))! : ctx.baseSha;
   let verdict: ValidationVerdict | undefined;
   let lastRun: CheckRun | undefined;
   const p1 = ctx.opts.contextStrategy === "p1";
+  const queue = [...(args.units ?? plan.units)];
 
-  for (const unit of args.plan.units) {
+  for (;;) {
+    // ── Checkpoint: the workspace is exactly `head` here, so a change can safely reshape what is left.
+    if (args.onChanges && ctx.changes.notInPlan().length) {
+      const folded = await args.onChanges({ plan, brief, outcomes, remaining: queue });
+      if (folded) {
+        plan = folded.plan;
+        brief = folded.brief;
+        queue.splice(0, queue.length, ...folded.remaining);
+      }
+    }
+    const unit = queue.shift();
+    if (!unit) break;
     const label = `${unit.id} ${unit.title}`;
     const priorFiles = outcomes.flatMap((o) => o.files.map((f) => f.path));
-    const query = `${unit.title}\n${unit.intent}\n${unit.acceptanceCriteria.map((c) => c.text).join("\n")}\n${args.brief.summary}`;
+    const query = `${unit.title}\n${unit.intent}\n${unit.acceptanceCriteria.map((c) => c.text).join("\n")}\n${brief.summary}`;
     const existingTargets = unit.targetFiles;
     let contextText: string;
     if (p1) {
@@ -79,7 +119,7 @@ export async function executeUnits(
     }
 
     const lessonText = ctx.lessonsFor(`${query}\n${[...unit.targetFiles, ...unit.newFiles].join("\n")}`);
-    let prompt = renderUnitPrompt({ task: args.task, brief: args.brief, plan: args.plan, unit, done, context: `${lessonText}${contextText}`, checkKinds, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) });
+    let prompt = renderUnitPrompt({ task: args.task, brief, plan, unit, done, context: `${lessonText}${contextText}`, checkKinds, ...(args.explorerNotes ? { explorerNotes: args.explorerNotes } : {}) });
     let attempts = 0;
     let unitResult: UnitResult | undefined;
     let ok = false;
@@ -98,7 +138,7 @@ export async function executeUnits(
         ctx.emit({ type: "stage", stage: "implement", status: "failed", detail: `${unit.id}: ${impl.reason}${impl.error ? `: ${impl.error}` : ""}` });
         if (impl.reason === "error" && impl.errorKind !== "rate_limit") {
           await restoreWorkspace(ws, head);
-          return { ok: false, outcomes, head, error: `Implementer failed on ${unit.id}: ${impl.error}` };
+          return { ok: false, outcomes, head, plan, brief, error: `Implementer failed on ${unit.id}: ${impl.error}` };
         }
       }
 
@@ -131,7 +171,7 @@ export async function executeUnits(
       }
       prompt = tasks
         ? renderFixTasksPrompt({ unit, tasks, failures, attempt: attempt + 1, checkKinds })
-        : renderFixPrompt({ brief: args.brief, failures, attempt: attempt + 1, files: [...unit.targetFiles, ...unit.newFiles] });
+        : renderFixPrompt({ brief, failures, attempt: attempt + 1, files: [...unit.targetFiles, ...unit.newFiles] });
       if (lessonText) prompt = `${prompt}\n\n${lessonText}`;
     }
 
@@ -140,7 +180,7 @@ export async function executeUnits(
       await restoreWorkspace(ws, head);
       outcomes.push({ unitId: unit.id, title: unit.title, status: "failed", attempts, files: [], outOfScope: [], ...(unitResult ? { result: unitResult } : {}) });
       ctx.emit({ type: "warn", message: `${unit.id} still fails after ${attempts} attempt(s); rolled back to the last good snapshot` });
-      return { ok: false, outcomes, head, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}), error: `Unit ${unit.id} (${unit.title}) could not be made to pass: ${verdict?.newFailures.map((f) => f.id).join(", ")}` };
+      return { ok: false, outcomes, head, plan, brief, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}), error: `Unit ${unit.id} (${unit.title}) could not be made to pass: ${verdict?.newFailures.map((f) => f.id).join(", ")}` };
     }
 
     await ctx.cleanTooling();
@@ -155,7 +195,7 @@ export async function executeUnits(
     done.push({ unit, summary: unitResult?.summary ?? "(no summary)" });
     head = snap.commit;
   }
-  return { ok: true, outcomes, head, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}) };
+  return { ok: true, outcomes, head, plan, brief, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}) };
 }
 
 const isTestPath = (p: string) => /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(p);

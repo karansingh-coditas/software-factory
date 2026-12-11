@@ -33,8 +33,8 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       runId,
       (e) => {
         setEvents((prev) => [...prev, e]);
-        // Stage completions change what the detail view shows; refresh at most once a second.
-        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end") {
+        // Stage completions (and change requests moving) change what the detail view shows; refresh at most once a second.
+        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end" || e.type === "change") {
           window.clearTimeout(refreshTimer.current);
           refreshTimer.current = window.setTimeout(() => {
             void refresh();
@@ -120,8 +120,89 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       ) : null}
       {error ? <div className="error">{error}</div> : null}
 
+      <ChangeCard detail={detail} after={after} />
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
       <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
+    </div>
+  );
+}
+
+// ── Mid-run change requests ─────────────────────────────────────────────────
+
+const CHANGE_STATUS: Record<string, { label: string; cls: string; hint: string }> = {
+  queued: { label: "queued", cls: "", hint: "Waiting for the next step that can take it" },
+  delivered: { label: "delivered", cls: "running", hint: "An agent has taken it into account; the plan is updated at the next checkpoint" },
+  applied: { label: "applied", cls: "ok", hint: "Requirements and remaining plan now include it" },
+};
+
+/** Change what a running run does, like typing to a coding agent while it works (or pressing Esc first). */
+function ChangeCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+  const [text, setText] = useState("");
+  const { busy, error, run } = useAction();
+  const changes = detail.changes ?? [];
+  if (!detail.actions.change && !changes.length) return null;
+  const send = (mode: "steer" | "interrupt") =>
+    void run(async () => {
+      await after(api.requestChange(detail.runId, text, mode));
+      setText("");
+    });
+  return (
+    <div className="card">
+      <h2 style={{ marginTop: 0 }}>{detail.actions.change ? "✏️ Change the request while it runs" : "Change requests"}</h2>
+      {detail.actions.change ? (
+        <>
+          <p className="hint" style={{ marginTop: 0 }}>
+            Add, drop or correct something without starting over. The factory updates the requirements and re-plans the remaining work. If finished work no longer fits, it adds a step to change or undo it.
+          </p>
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="e.g. Also support a --dry-run flag, and leave the README alone."
+            aria-label="Change request"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && text.trim() && !busy) {
+                e.preventDefault();
+                send("steer");
+              }
+            }}
+          />
+          {error ? <div className="error" style={{ marginTop: 8 }}>{error}</div> : null}
+          <div className="change-actions">
+            <button className="btn primary" disabled={busy || !text.trim()} onClick={() => send("steer")} title="Ctrl+Enter">
+              Send change
+            </button>
+            <button className="btn" disabled={busy || !text.trim()} onClick={() => send("interrupt")}>
+              Interrupt &amp; apply now
+            </button>
+            <span className="hint">
+              <b>Send</b>: the running agent sees it after its current step (Ctrl+Enter). <b>Interrupt</b>: stops the current step and restarts it with your change.
+            </span>
+          </div>
+        </>
+      ) : detail.running ? (
+        <p className="hint" style={{ marginTop: 0 }}>The run is finishing (final checks and commit preparation) and no longer takes changes. Once it ends, start a follow-up run with your guidance.</p>
+      ) : null}
+      {changes.length ? (
+        <ul className="changes-list">
+          {changes.map((c) => {
+            const st = CHANGE_STATUS[c.status] ?? CHANGE_STATUS.queued!;
+            return (
+              <li key={c.id}>
+                <span className="mono">{c.id}</span>
+                <span className="text">
+                  {c.text}
+                  <div className="hint">
+                    {new Date(c.at).toLocaleTimeString()}
+                    {c.mode === "interrupt" ? " · interrupt" : ""}
+                    {c.seenBy.length ? ` · seen by ${c.seenBy.join(", ")}` : ""}
+                  </div>
+                </span>
+                <span className={`pill ${st.cls}`} title={st.hint}>{st.label}</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </div>
   );
 }

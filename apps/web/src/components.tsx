@@ -145,7 +145,7 @@ function describe(e: StreamEvent, detailed: boolean): Line | undefined {
         const arg = a.args?.path ?? a.args?.pattern ?? a.args?.kind ?? a.args?.command ?? "";
         return { cls: "tool", text: `    ${a.role} → ${a.toolName}${arg ? ` ${String(arg)}` : ""}` };
       }
-      if (a.type === "guard") return { cls: "warn", text: `    ${a.role} ⛔ blocked ${a.event?.toolName}: ${a.event?.reason}` };
+      if (a.type === "guard") return { cls: "warn", text: `    ${a.role} ⚠️ blocked ${a.event?.toolName}: ${a.event?.reason}` };
       if (!detailed) return undefined;
       if (a.type === "tool_start") return { cls: "tool", text: `    ${a.role} → submit_result` };
       if (a.type === "tool_end" && a.isError) {
@@ -201,8 +201,15 @@ export function ActivityLog({ events, showTools, phase, runId }: { events: Strea
   const detailed = !!phase;
   const lines = useMemo(() => {
     const phases = phase ? phasesOf(events) : [];
+    // A tool call the guard refused also ends as a failed tool call with the same reason: show it once.
+    const guardReasons = new Set<string>();
+    const repeatsGuard = (e: StreamEvent) => {
+      const a = e.type === "agent" ? (e.event as { type: string; role: string; reason?: string; error?: string; event?: { reason: string } }) : undefined;
+      if (a?.type === "guard" && a.event) guardReasons.add(`${a.role}:${a.event.reason}`);
+      return a?.type === "tool_end" && !!a.error && guardReasons.has(`${a.role}:${a.error}`);
+    };
     return events
-      .map((e, i) => ({ e, i, d: phase && phases[i] !== phase ? undefined : describe(e, detailed) }))
+      .map((e, i) => ({ e, i, d: repeatsGuard(e) || (phase && phases[i] !== phase) ? undefined : describe(e, detailed) }))
       .filter((x) => x.d && (detailed || showTools || x.d.cls !== "tool"));
   }, [events, showTools, phase, detailed]);
   useEffect(() => setOpen(new Set()), [phase]);

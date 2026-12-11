@@ -61,6 +61,16 @@ export type AgentEvent =
   | { type: "guard"; role: string; event: GuardEvent }
   | { type: "reask"; role: string; attempt: number };
 
+/**
+ * Tool-call budget for a role: FACTORY_MAX_TOOL_CALLS_<ROLE> when set (an exact role such as "triage",
+ * or its family, so REVIEWER covers "reviewer-correctness"), else the agent's own default, else 40.
+ */
+export function toolBudget(rt: Pick<FactoryPiRuntime, "config">, spec: Pick<AgentSpec<TSchema>, "role" | "maxToolCalls">): number {
+  const budgets = rt.config.llm.toolBudgets ?? {};
+  const role = spec.role.toLowerCase();
+  return budgets[role] ?? budgets[role.split("-")[0]!] ?? spec.maxToolCalls ?? 40;
+}
+
 /** Plain text of a tool result ({ content: [{ type: "text", text }] } or anything else). */
 function toolResultText(result: unknown): string {
   const content = (result as { content?: unknown })?.content;
@@ -113,7 +123,7 @@ export async function invokeAgent<S extends TSchema>(
       writeExceptions: input.writeExceptions ?? [],
     },
     knownSecrets: rt.knownSecrets,
-    maxToolCalls: spec.maxToolCalls ?? 40,
+    maxToolCalls: toolBudget(rt, spec),
     onEvent: (event) => emit({ type: "guard", role: spec.role, event }),
   });
 

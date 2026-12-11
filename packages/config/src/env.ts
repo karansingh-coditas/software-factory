@@ -21,6 +21,8 @@ export interface LlmConfig {
   constrainedSampling: ConstrainedSamplingMode;
   /** Per-role model id overrides, from LLM_MODEL_ID_<ROLE>. Keys are lower-case role names. */
   roleModelIds: Record<string, string>;
+  /** Per-role tool-call budget overrides, from FACTORY_MAX_TOOL_CALLS_<ROLE>. Keys are lower-case role names. */
+  toolBudgets: Record<string, number>;
   /** Raw provider compat flags from LLM_COMPAT_<FLAG>=value (camelCased flag names). */
   compat: Record<string, string | boolean | number>;
   /** Pi agent-level retry for transient failures (exponential backoff). */
@@ -186,10 +188,17 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
   if (!["prefer", "require", "off"].includes(cs)) problems.push(`LLM_CONSTRAINED_SAMPLING must be prefer, require or off`);
 
   const roleModelIds: Record<string, string> = {};
+  const toolBudgets: Record<string, number> = {};
   const compat: Record<string, string | boolean | number> = {};
   for (const [k, v] of Object.entries(env)) {
     const role = /^LLM_MODEL_ID_([A-Z_]+)$/.exec(k)?.[1];
     if (role && v.trim()) roleModelIds[role.toLowerCase()] = v.trim();
+    const budgetRole = /^FACTORY_MAX_TOOL_CALLS_([A-Z_]+)$/.exec(k)?.[1];
+    if (budgetRole && v.trim()) {
+      const n = Number(v.trim());
+      if (!Number.isInteger(n) || n < 1) problems.push(`${k} must be a whole number of tool calls (1 or more)`);
+      else toolBudgets[budgetRole.toLowerCase()] = n;
+    }
     const flag = /^LLM_COMPAT_([A-Z0-9_]+)$/.exec(k)?.[1];
     if (flag && v.trim()) compat[camel(flag)] = parseScalar(v.trim());
   }
@@ -218,7 +227,7 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
   return {
     llm: {
       provider, api, baseUrl: baseUrl.replace(/\/+$/, ""), apiKey, modelId, contextWindow, maxTokens,
-      reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, compat, retry,
+      reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, toolBudgets, compat, retry,
     },
     security,
     warnings,

@@ -52,7 +52,7 @@ describe("web server API", { timeout: 180_000 }, () => {
   });
 
   it("runs the full journey over HTTP: start, stream, edit commit, approve, confirmed push", async () => {
-    const { api, finish, source, mainBefore } = await boot((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
+    const { api, finish, source, mainBefore, manager } = await boot((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
     const bad = await api("POST", "/runs", { repo: "Z:/definitely/not/here", task: "x" });
     expect(bad.status).toBe(400);
 
@@ -64,6 +64,17 @@ describe("web server API", { timeout: 180_000 }, () => {
     expect(detail.actions).toMatchObject({ editCommits: true, approve: true, push: false, cancel: false });
     expect(detail.brief?.summary).toBe(BRIEF.summary);
     expect(detail.commitPlan?.commits).toHaveLength(1);
+
+    // Per-phase logs: a check's full output, and the per-turn context events the UI shows.
+    const logs = readdirSync(join(manager.homeDir, "runs", runId, "logs")).filter((f) => f.endsWith(".log"));
+    expect(logs.length).toBeGreaterThan(0);
+    const log = await api<string>("GET", `/runs/${runId}/logs/${logs[0]}`);
+    expect(log.status).toBe(200);
+    expect(log.json).toBe(readFileSync(join(manager.homeDir, "runs", runId, "logs", logs[0]!), "utf8"));
+    expect((await api("GET", `/runs/${runId}/logs/..%2Fmeta.json`)).status).toBe(400);
+    expect((await api("GET", `/runs/${runId}/logs/nope.log`)).status).toBe(404);
+    const stored = readFileSync(join(manager.homeDir, "runs", runId, "events.jsonl"), "utf8");
+    expect(stored).toMatch(/"type":"turn","role":"triage","stopReason":"[a-zA-Z]+","contextTokens":\d+/);
 
     // The event stream replays the whole run, ending with run_end.
     const events = (await (await fetch(`${srv!.url}/api/runs/${runId}/events?token=${srv!.token}`)).text())

@@ -36,6 +36,7 @@ export const api = {
   deleteRun: (id: string) => call<{ ok: boolean }>("DELETE", `/runs/${id}`),
   run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
   diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
+  log: (id: string, name: string) => call<string>("GET", `/runs/${id}/logs/${encodeURIComponent(name)}`),
   start: (repo: string, task: string, trusted = false) => call<{ runId: string }>("POST", "/runs", { repo, task, trusted }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
   answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),

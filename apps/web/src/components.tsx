@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
-import type { StreamEvent } from "./api.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type StreamEvent } from "./api.ts";
 
 // ── Status ──────────────────────────────────────────────────────────────────
 
@@ -50,7 +50,27 @@ export const STAGES = [
 
 const OPTIONAL = new Set(["bootstrap", "explore", "plan", "analyze_failure", "correct", "learn"]);
 
-export function Timeline({ events, finished }: { events: StreamEvent[]; finished: boolean }) {
+/** The phase each event belongs to: the innermost stage still open when it was emitted ("" before any). */
+export function phasesOf(events: StreamEvent[]): string[] {
+  const open: string[] = [];
+  return events.map((e) => {
+    if (e.type === "stage") {
+      const id = String(e.stage);
+      if (e.status === "start") {
+        open.push(id);
+        return id;
+      }
+      const i = open.lastIndexOf(id);
+      if (i >= 0) open.splice(i, 1);
+      return id;
+    }
+    return open.at(-1) ?? "";
+  });
+}
+
+export const stageLabel = (id: string) => STAGES.find((s) => s.id === id)?.label ?? id;
+
+export function Timeline({ events, finished, selected, onSelect }: { events: StreamEvent[]; finished: boolean; selected?: string | undefined; onSelect?: (id: string | undefined) => void }) {
   const steps = useMemo(() => {
     const state = new Map<string, { status: string; starts: number }>();
     for (const e of events) {
@@ -69,30 +89,46 @@ export function Timeline({ events, finished }: { events: StreamEvent[]; finished
   }, [events, finished]);
   return (
     <div className="timeline" aria-label="Run progress">
-      {steps.map((s) => (
-        <span key={s.id} className={`step ${s.status === "pending" ? "" : s.status}`} title={s.status}>
-          {s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "active" ? "●" : "○"} {s.label}
-          {s.starts > 1 ? <span className="count">×{s.starts}</span> : null}
-        </span>
-      ))}
+      {steps.map((s) => {
+        const reached = s.status !== "pending";
+        return (
+          <button
+            key={s.id}
+            type="button"
+            className={`step ${reached ? s.status : ""} ${selected === s.id ? "selected" : ""}`}
+            title={reached ? `${s.status}: click to see only this phase's logs` : "not reached yet"}
+            disabled={!reached || !onSelect}
+            aria-pressed={selected === s.id}
+            onClick={() => onSelect?.(selected === s.id ? undefined : s.id)}
+          >
+            {s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "active" ? "●" : "○"} {s.label}
+            {s.starts > 1 ? <span className="count">×{s.starts}</span> : null}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 // ── Activity log ────────────────────────────────────────────────────────────
 
-function describe(e: StreamEvent): { cls: string; text: string } | undefined {
-  const label = (id: unknown) => STAGES.find((s) => s.id === id)?.label ?? String(id);
+type Line = { cls: string; text: string; /** Log file with the full output (checks). */ log?: string; /** Long text shown in full below the line. */ body?: string };
+
+const logName = (label: unknown, id: string) => `${String(label)}-${id.replace(/[^\w.-]+/g, "_")}.log`;
+const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+function describe(e: StreamEvent, detailed: boolean): Line | undefined {
   switch (e.type) {
     case "stage":
-      return { cls: `stage ${e.status === "failed" ? "fail" : e.status === "done" ? "ok" : ""}`, text: `${e.status === "start" ? "▶" : e.status === "done" ? "✓" : "✕"} ${label(e.stage)}${e.detail ? ` — ${String(e.detail)}` : ""}` };
+      return { cls: `stage ${e.status === "failed" ? "fail" : e.status === "done" ? "ok" : ""}`, text: `${e.status === "start" ? "▶" : e.status === "done" ? "✓" : "✕"} ${stageLabel(String(e.stage))}${e.detail ? ` — ${String(e.detail)}` : ""}` };
     case "info":
       return { cls: "", text: `  · ${String(e.message)}` };
     case "warn":
       return { cls: "warn", text: `  ⚠ ${String(e.message)}` };
     case "check": {
       const r = e.result as { id?: string; kind: string; command: string; ok: boolean; durationMs: number };
-      return { cls: r.ok ? "ok" : "fail", text: `  ${r.ok ? "✓" : "✗"} [${String(e.label)}] ${r.id ?? r.kind}: ${r.command} (${(r.durationMs / 1000).toFixed(1)}s)` };
+      const id = r.id ?? r.kind;
+      return { cls: r.ok ? "ok" : "fail", text: `  ${r.ok ? "✓" : "✗"} [${String(e.label)}] ${id}: ${r.command} (${(r.durationMs / 1000).toFixed(1)}s)`, log: logName(e.label, id) };
     }
     case "rate_limited":
       return { cls: "warn", text: `  ⏳ ${String(e.role)} rate limited — waiting ${Math.round(Number(e.waitMs) / 1000)}s` };
@@ -101,12 +137,36 @@ function describe(e: StreamEvent): { cls: string; text: string } | undefined {
       return { cls: f.severity === "blocking" ? "fail" : f.severity === "major" ? "warn" : "", text: `    [${f.severity}/${f.concern}] ${f.file ? `${f.file}: ` : ""}${f.problem}` };
     }
     case "agent": {
-      const a = e.event as { type: string; role: string; toolName?: string; args?: Record<string, unknown>; event?: { toolName: string; reason: string } };
+      const a = e.event as {
+        type: string; role: string; toolName?: string; args?: Record<string, unknown>; isError?: boolean; error?: string; text?: string; attempt?: number;
+        stopReason?: string; contextTokens?: number; outputTokens?: number; contextWindow?: number; event?: { toolName: string; reason: string };
+      };
       if (a.type === "tool_start" && a.toolName !== "submit_result") {
-        const arg = a.args?.path ?? a.args?.pattern ?? a.args?.kind ?? "";
+        const arg = a.args?.path ?? a.args?.pattern ?? a.args?.kind ?? a.args?.command ?? "";
         return { cls: "tool", text: `    ${a.role} → ${a.toolName}${arg ? ` ${String(arg)}` : ""}` };
       }
       if (a.type === "guard") return { cls: "warn", text: `    ${a.role} ⛔ blocked ${a.event?.toolName}: ${a.event?.reason}` };
+      if (!detailed) return undefined;
+      if (a.type === "tool_start") return { cls: "tool", text: `    ${a.role} → submit_result` };
+      if (a.type === "tool_end" && a.isError) {
+        const err = a.error ?? "";
+        return { cls: "fail", text: `    ${a.role} ✗ ${a.toolName} failed${err ? `: ${err.split("\n")[0]}` : ""}`, ...(err.includes("\n") ? { body: err } : {}) };
+      }
+      if (a.type === "assistant_text") {
+        const text = String(a.text ?? "").trim();
+        return { cls: "say", text: `    ${a.role} says: ${text.split("\n")[0]!.slice(0, 200)}`, ...(text.length > 200 || text.includes("\n") ? { body: text } : {}) };
+      }
+      if (a.type === "reask") return { cls: "warn", text: `    ${a.role} did not submit a result, asked again (attempt ${a.attempt})` };
+      if (a.type === "turn") {
+        const used = a.contextTokens ?? 0;
+        const win = a.contextWindow ?? 0;
+        const pct = win ? Math.round((used / win) * 100) : 0;
+        const fill = win ? ` (context ${k(used)} / ${k(win)} tokens, ${pct}%)` : "";
+        if (a.stopReason === "length") return { cls: "fail", text: `    ${a.role} reply cut off at the token limit${fill}: the model ran out of room before finishing` };
+        if (a.stopReason === "error") return { cls: "fail", text: `    ${a.role} reply failed with a provider error${fill}` };
+        if (pct >= 85) return { cls: "warn", text: `    ${a.role} context almost full${fill}` };
+        return undefined;
+      }
       return undefined;
     }
     case "run_end":
@@ -116,22 +176,65 @@ function describe(e: StreamEvent): { cls: string; text: string } | undefined {
   }
 }
 
-export function ActivityLog({ events, showTools }: { events: StreamEvent[]; showTools: boolean }) {
+function LogOutput({ runId, name }: { runId: string; name: string }) {
+  const [text, setText] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    api.log(runId, name).then(
+      (t) => live && setText(t || "(empty)"),
+      (err: Error) => live && setText(`(no output available: ${err.message})`),
+    );
+    return () => {
+      live = false;
+    };
+  }, [runId, name]);
+  return <pre className="log-body">{text ?? "Loading…"}</pre>;
+}
+
+/**
+ * The run's activity. With `phase`, only that phase's events, in detail: the agents' messages, cut-off
+ * replies and context fill, failed tool calls, re-asks, and each check's full output on click.
+ */
+export function ActivityLog({ events, showTools, phase, runId }: { events: StreamEvent[]; showTools: boolean; phase?: string | undefined; runId?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const lines = useMemo(() => events.map((e) => ({ e, d: describe(e) })).filter((x) => x.d && (showTools || x.d.cls !== "tool")), [events, showTools]);
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const detailed = !!phase;
+  const lines = useMemo(() => {
+    const phases = phase ? phasesOf(events) : [];
+    return events
+      .map((e, i) => ({ e, i, d: phase && phases[i] !== phase ? undefined : describe(e, detailed) }))
+      .filter((x) => x.d && (detailed || showTools || x.d.cls !== "tool"));
+  }, [events, showTools, phase, detailed]);
+  useEffect(() => setOpen(new Set()), [phase]);
   useEffect(() => {
     const el = ref.current;
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 120) el.scrollTop = el.scrollHeight;
   }, [lines.length]);
-  if (!lines.length) return <div className="muted">No activity yet.</div>;
+  if (!lines.length) return <div className="muted">{phase ? "No activity recorded for this phase." : "No activity yet."}</div>;
+  const toggle = (i: number) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
   return (
-    <div className="log" ref={ref}>
-      {lines.map(({ e, d }, i) => (
-        <div key={i} className={d!.cls}>
-          <span className="t">{new Date(e.at).toLocaleTimeString()}</span>
-          {d!.text}
-        </div>
-      ))}
+    <div className={`log ${detailed ? "detailed" : ""}`} ref={ref}>
+      {lines.map(({ e, i, d }) => {
+        const expandable = detailed && ((d!.log && runId) || d!.body);
+        return (
+          <div key={i} className={d!.cls}>
+            <span className="t">{new Date(e.at).toLocaleTimeString()}</span>
+            {d!.text}
+            {expandable ? (
+              <button type="button" className="linkish" onClick={() => toggle(i)}>
+                {open.has(i) ? "hide" : d!.log ? "output" : "more"}
+              </button>
+            ) : null}
+            {expandable && open.has(i) ? d!.log && runId ? <LogOutput runId={runId} name={d!.log} /> : <pre className="log-body">{d!.body}</pre> : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

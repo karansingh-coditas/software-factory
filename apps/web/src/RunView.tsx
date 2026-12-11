@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, streamRun, type RunDetail, type StreamEvent } from "./api.ts";
-import { ActivityLog, DiffView, StatusPill, Timeline } from "./components.tsx";
+import { ActivityLog, DiffView, StatusPill, Timeline, stageLabel } from "./components.tsx";
 
 type Navigate = (runId: string) => void;
 
@@ -11,6 +11,8 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
   const [events, setEvents] = useState<StreamEvent[]>([]);
   const [streamDone, setStreamDone] = useState(false);
   const [error, setError] = useState<string>();
+  /** Phase picked in the timeline: the Activity tab then shows only its logs, in detail. */
+  const [phase, setPhase] = useState<string>();
   const refreshTimer = useRef<number>();
 
   const refresh = useCallback(async () => {
@@ -91,7 +93,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
           <span className="mono">{detail.runId}</span>
         </div>
         <div style={{ marginTop: 14 }}>
-          <Timeline events={events} finished={!detail.running && streamDone} />
+          <Timeline events={events} finished={!detail.running && streamDone} selected={phase} onSelect={setPhase} />
         </div>
         {detail.actions.cancel ? (
           <div className="row" style={{ marginTop: 12 }}>
@@ -119,7 +121,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       {error ? <div className="error">{error}</div> : null}
 
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
-      <Details detail={detail} events={events} />
+      <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
     </div>
   );
 }
@@ -399,10 +401,14 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
 
 // ── Details tabs ────────────────────────────────────────────────────────────
 
-function Details({ detail, events }: { detail: RunDetail; events: StreamEvent[] }) {
+function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; events: StreamEvent[]; phase?: string | undefined; onClearPhase: () => void }) {
   const [tab, setTab] = useState("activity");
   const [diff, setDiff] = useState<string>();
   const [tools, setTools] = useState(false);
+  // Picking a phase in the timeline jumps to its logs.
+  useEffect(() => {
+    if (phase) setTab("activity");
+  }, [phase]);
   useEffect(() => {
     if (tab === "changes") void api.diff(detail.runId).then(setDiff).catch(() => setDiff(""));
   }, [tab, detail.runId, detail.status]);
@@ -421,10 +427,21 @@ function Details({ detail, events }: { detail: RunDetail; events: StreamEvent[] 
       </div>
       {tab === "activity" ? (
         <>
-          <label className="row hint" style={{ marginBottom: 8 }}>
-            <input type="checkbox" checked={tools} onChange={(e) => setTools(e.target.checked)} /> show every agent tool call
-          </label>
-          <ActivityLog events={events} showTools={tools} />
+          {phase ? (
+            <div className="row hint" style={{ marginBottom: 8 }}>
+              <span className="grow">
+                Showing only <b>{stageLabel(phase)}</b>, in detail: agent messages, cut-off replies, failed tool calls, and each check's output.
+              </span>
+              <button type="button" className="btn" onClick={onClearPhase}>Show all phases</button>
+            </div>
+          ) : (
+            <label className="row hint" style={{ marginBottom: 8 }}>
+              <input type="checkbox" checked={tools} onChange={(e) => setTools(e.target.checked)} /> show every agent tool call
+              <span className="grow" />
+              <span>Click a phase above to see only its logs.</span>
+            </label>
+          )}
+          <ActivityLog events={events} showTools={tools} phase={phase} runId={detail.runId} />
         </>
       ) : null}
       {tab === "plan" ? <PlanTab detail={detail} /> : null}

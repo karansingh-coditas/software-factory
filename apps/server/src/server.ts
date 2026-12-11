@@ -134,6 +134,18 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
     const route = `${method} /${parts.map((p, i) => (i === 1 && parts[0] === "runs" ? ":id" : p)).join("/")}`;
     const id = parts[1] ?? "";
 
+    // A check's full output: GET /runs/:id/logs/<name>.log (last 200 KB).
+    if (method === "GET" && parts[0] === "runs" && parts[2] === "logs" && parts.length === 4) {
+      const name = decodeURIComponent(parts[3]!);
+      if (!/^[\w.-]+\.log$/.test(name)) throw new HttpError(400, "Invalid log name");
+      const file = join(runDirOf(id), "logs", name);
+      if (!existsSync(file)) throw new HttpError(404, "No such log");
+      const buf = readFileSync(file);
+      const max = 200_000;
+      const text = buf.length > max ? `… (first ${buf.length - max} bytes omitted)\n${buf.subarray(buf.length - max).toString("utf8")}` : buf.toString("utf8");
+      return send(res, 200, text, "text/plain; charset=utf-8");
+    }
+
     switch (route) {
       case "GET /info": {
         const sec = manager.config.security;

@@ -54,10 +54,19 @@ export interface InvokeInput {
 
 export type AgentEvent =
   | { type: "tool_start"; role: string; toolName: string; args: unknown }
-  | { type: "tool_end"; role: string; toolName: string; isError: boolean }
+  | { type: "tool_end"; role: string; toolName: string; isError: boolean; /** Short reason when isError. */ error?: string }
   | { type: "assistant_text"; role: string; text: string }
+  /** One model reply: why it stopped and how full the context was (tokens sent + written). */
+  | { type: "turn"; role: string; stopReason: string; contextTokens: number; outputTokens: number; contextWindow: number }
   | { type: "guard"; role: string; event: GuardEvent }
   | { type: "reask"; role: string; attempt: number };
+
+/** Plain text of a tool result ({ content: [{ type: "text", text }] } or anything else). */
+function toolResultText(result: unknown): string {
+  const content = (result as { content?: unknown })?.content;
+  if (Array.isArray(content)) return content.flatMap((c) => (c && typeof c === "object" && "text" in c ? [String((c as { text: unknown }).text)] : [])).join("\n");
+  return typeof result === "string" ? result : "";
+}
 
 export interface AgentUsage {
   inputTokens: number;
@@ -165,11 +174,23 @@ export async function invokeAgent<S extends TSchema>(
           void session.abort();
         }
       }
-      emit({ type: "tool_end", role: spec.role, toolName: e.toolName, isError: e.isError });
+      const error = e.isError ? toolResultText(e.result).slice(0, 500) : "";
+      emit({ type: "tool_end", role: spec.role, toolName: e.toolName, isError: e.isError, ...(error ? { error: redact(error, rt.knownSecrets) } : {}) });
     }
     else if (e.type === "message_end" && e.message.role === "assistant") {
       const text = e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
       if (text.trim()) emit({ type: "assistant_text", role: spec.role, text: redact(text, rt.knownSecrets) });
+      const u = e.message.usage;
+      if (u) {
+        emit({
+          type: "turn",
+          role: spec.role,
+          stopReason: String(e.message.stopReason ?? "unknown"),
+          contextTokens: (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0),
+          outputTokens: u.output ?? 0,
+          contextWindow: rt.config.llm.contextWindow,
+        });
+      }
     }
   });
   const onAbort = () => void session.abort();

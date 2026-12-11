@@ -55,6 +55,8 @@ export function renderEvent(e: RunEvent, indent = ""): string | undefined {
       if (a.type === "tool_start" && a.toolName !== "submit_result") return `${indent}    ${a.role} → ${toolSummary(a.toolName, a.args)}`;
       if (a.type === "guard") return `${indent}    ${a.role} ⛔ blocked ${a.event.toolName}: ${a.event.reason}`;
       if (a.type === "reask") return `${indent}    ${a.role} ↻ asked again to submit (${a.attempt})`;
+      if (a.type === "turn" && a.stopReason === "length") return `${indent}    ${a.role} ✂ reply cut off at the token limit (context ${a.contextTokens}/${a.contextWindow} tokens)`;
+      if (a.type === "tool_end" && a.isError && a.error) return `${indent}    ${a.role} ✗ ${a.toolName}: ${a.error.split("\n")[0]}`;
       return undefined;
     }
   }

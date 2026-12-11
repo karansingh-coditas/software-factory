@@ -125,6 +125,10 @@ textarea { resize: vertical; min-height: 70px; }
 .step.done { background: var(--ok-soft); color: var(--ok); }
 .step.failed { background: var(--bad-soft); color: var(--bad); }
 .step .count { font-weight: 400; opacity: 0.8; }
+button.step { border: 1px solid transparent; font-family: inherit; cursor: pointer; }
+button.step:disabled { cursor: default; }
+button.step:not(:disabled):hover { border-color: currentColor; }
+.step.selected { border-color: currentColor; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px currentColor; }
 
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; }
 .tab { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 550; border-bottom: 2px solid transparent; }
@@ -138,6 +142,10 @@ textarea { resize: vertical; min-height: 70px; }
 .log .warn { color: var(--warn); }
 .log .ok { color: var(--ok); }
 .log .tool { color: var(--muted); }
+.log.detailed { max-height: 640px; }
+.log .say { color: var(--info); }
+.log .linkish { margin-left: 8px; background: none; border: 0; padding: 0; color: var(--info); font: inherit; text-decoration: underline; cursor: pointer; }
+.log .log-body { margin: 4px 0 6px 2ch; padding: 8px; max-height: 360px; overflow: auto; background: var(--panel); border-radius: 6px; color: var(--text, inherit); white-space: pre-wrap; word-break: break-word; font-size: 11.5px; }
 
 table.list { width: 100%; border-collapse: collapse; }
 table.list td, table.list th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }

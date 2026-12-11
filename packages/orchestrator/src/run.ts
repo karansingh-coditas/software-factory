@@ -172,13 +172,18 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     const projectList = profile.projects.map((p) => `${p.dir ? `${p.dir}/` : "(root)"} ${p.stack}${p.tool ? `/${p.tool}` : ""}`).join(", ");
     emit({ type: "info", message: `projects: ${projectList || "none detected"}; checks: ${profile.commands.filter((c) => c.kind !== "install").map((c) => c.id).join(", ") || "none"}` });
     const installs = profile.commands.filter((c) => c.kind === "install");
-    for (const install of installs) {
-      emit({ type: "info", message: `installing dependencies${install.cwd ? ` in ${install.cwd}/` : ""}: ${install.command}` });
-      const logName = `install-${install.id.replace(/[^\w.-]+/g, "_")}.log`;
-      const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets, ...ctx.exec, phase: "install" });
-      emit({ type: "check", label: "install", result: { id: install.id, kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
-      if (!passed(r)) emit({ type: "warn", message: `dependency install failed for ${install.id} (exit ${r.exitCode}); its checks will likely fail. See logs/${logName}` });
-    }
+    // Different project directories install concurrently; commands within one directory stay ordered.
+    const groups = new Map<string, typeof installs>();
+    for (const install of installs) groups.set(install.cwd ?? "", [...(groups.get(install.cwd ?? "") ?? []), install]);
+    for (const install of installs) emit({ type: "info", message: `installing dependencies${install.cwd ? ` in ${install.cwd}/` : ""}: ${install.command}` });
+    await Promise.all([...groups.values()].map(async (group) => {
+      for (const install of group) {
+        const logName = `install-${install.id.replace(/[^\w.-]+/g, "_")}.log`;
+        const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets, ...ctx.exec, phase: "install" });
+        emit({ type: "check", label: "install", result: { id: install.id, kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
+        if (!passed(r)) emit({ type: "warn", message: `dependency install failed for ${install.id} (exit ${r.exitCode}); its checks will likely fail. See logs/${logName}` });
+      }
+    }));
     if (installs.length) profile = analyzeRepo(ws, analyzeOpts); // installs may generate files that change discovery
     save("repo_profile.json", profile);
     ctx.profile = profile;

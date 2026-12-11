@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -360,6 +360,31 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     const toolResults = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "implementer").flatMap((c) => c.toolResults);
     expect(toolResults.some((t) => /No "test" check exists\. Available: api:test \(in api\/\), web:test \(in web\/\)/.test(t))).toBe(true);
     expect(toolResults.some((t) => /`npm test` \(in web\/\) PASSED/.test(t))).toBe(true);
+  });
+
+  it("starts installs of different projects together", async () => {
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit({ ...BRIEF, summary: "Add a short price label" });
+      if (c.toolResults.length === 0) return { toolCalls: [{ name: "write", args: { path: "web/src/short.js", content: "export const shortLabel = (amount) => `${amount}€`;\n" } }] };
+      return unit(["web/src/short.js"]);
+    }, "mono-node");
+    // Give both projects one offline (file:) dependency so each yields an install command.
+    for (const p of ["api", "web"]) {
+      mkdirSync(join(s.source, p, "local-dep"), { recursive: true });
+      writeFileSync(join(s.source, p, "local-dep", "package.json"), JSON.stringify({ name: `${p}-dep`, version: "1.0.0" }));
+      const pkgPath = join(s.source, p, "package.json");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      writeFileSync(pkgPath, JSON.stringify({ ...pkg, dependencies: { [`${p}-dep`]: "file:./local-dep" } }, null, 2));
+    }
+    await git(s.source, ["add", "-A"]);
+    await git(s.source, ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "add deps"]);
+    await runTask({ autoCommit: true, source: s.source, task: "Add a short price label", rt: s.rt, onEvent: s.onEvent });
+
+    const idx = (pred: (e: RunEvent) => boolean) => s.events.findIndex(pred);
+    const starts = ["api/", "web/"].map((d) => idx((e) => e.type === "info" && e.message.startsWith(`installing dependencies in ${d}`)));
+    const firstCheck = idx((e) => e.type === "check" && e.label === "install");
+    expect(starts.every((i) => i >= 0)).toBe(true);
+    expect(firstCheck).toBeGreaterThan(Math.max(...starts));
   });
 
   it("keeps files that installs/checks rewrite out of the change, and re-runs a flaky failure instead of blaming the change", async () => {

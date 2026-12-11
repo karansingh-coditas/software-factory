@@ -156,7 +156,7 @@ function nodeProject(c: Ctx): string | undefined {
   const where = c.dir ? `${c.dir}/package.json` : "package.json";
   if (Object.keys(deps).length > 0) {
     const install =
-      pm === "npm" ? (existsSync(join(abs, "package-lock.json")) ? "npm ci" : "npm install")
+      pm === "npm" ? (existsSync(join(abs, "package-lock.json")) ? "npm ci --prefer-offline --no-audit --no-fund" : "npm install --prefer-offline --no-audit --no-fund")
       : pm === "pnpm" ? "pnpm install --frozen-lockfile"
       : pm === "yarn" ? "yarn install --frozen-lockfile"
       : "bun install --frozen-lockfile";

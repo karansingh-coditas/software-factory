@@ -87,7 +87,22 @@ export function hardenedHostEnv(isolatedHome: string, emptyGitConfig: string, ba
     // uv keeps its managed Python interpreters under APPDATA (Windows) / ~/.local/share: keep using
     // them instead of re-downloading. Interpreters, not credentials.
     UV_PYTHON_INSTALL_DIR: base.UV_PYTHON_INSTALL_DIR ?? defaultUvPythonDir(base),
+    // Download caches only (public packages, no credentials): point at the user's real ones, which are
+    // already warm, since HOME/USERPROFILE are throwaway. Never pruned by the factory.
+    npm_config_cache: base.npm_config_cache ?? defaultCacheDirs(base).npm,
+    UV_CACHE_DIR: base.UV_CACHE_DIR ?? defaultCacheDirs(base).uv,
+    PIP_CACHE_DIR: base.PIP_CACHE_DIR ?? defaultCacheDirs(base).pip,
   };
+}
+
+function defaultCacheDirs(base: NodeJS.ProcessEnv): { npm: string; uv: string; pip: string } {
+  if (process.platform === "win32") {
+    const local = base.LOCALAPPDATA ?? join(base.USERPROFILE ?? "", "AppData", "Local");
+    return { npm: join(local, "npm-cache"), uv: join(local, "uv", "cache"), pip: join(local, "pip", "Cache") };
+  }
+  const home = base.HOME ?? "";
+  const cache = base.XDG_CACHE_HOME ?? join(home, ".cache");
+  return { npm: join(home, ".npm"), uv: join(cache, "uv"), pip: join(cache, "pip") };
 }
 
 function defaultUvPythonDir(base: NodeJS.ProcessEnv): string {

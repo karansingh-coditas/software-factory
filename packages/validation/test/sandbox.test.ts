@@ -59,6 +59,28 @@ describe("hardened host sandbox", () => {
     expect(env.PATH).toBe("/bin");
   });
 
+  it("keeps the user's own package caches under a throwaway HOME", () => {
+    const win = process.platform === "win32";
+    const base: NodeJS.ProcessEnv = win ? { LOCALAPPDATA: "C:\\L", USERPROFILE: "C:\\U" } : { HOME: "/u" };
+    const env = hardenedHostEnv("/iso/home", "/iso/home/.gitconfig-empty", base);
+    if (win) {
+      expect(env.npm_config_cache).toBe(join("C:\\L", "npm-cache"));
+      expect(env.UV_CACHE_DIR).toBe(join("C:\\L", "uv", "cache"));
+      expect(env.PIP_CACHE_DIR).toBe(join("C:\\L", "pip", "Cache"));
+    } else {
+      expect(env.npm_config_cache).toBe(join("/u", ".npm"));
+      expect(env.UV_CACHE_DIR).toBe(join("/u", ".cache", "uv"));
+      expect(env.PIP_CACHE_DIR).toBe(join("/u", ".cache", "pip"));
+      const xdg = hardenedHostEnv("/iso/home", "/g", { HOME: "/u", XDG_CACHE_HOME: "/x" });
+      expect(xdg.UV_CACHE_DIR).toBe(join("/x", "uv"));
+      expect(xdg.PIP_CACHE_DIR).toBe(join("/x", "pip"));
+    }
+    const explicit = hardenedHostEnv("/iso/home", "/g", { ...base, npm_config_cache: "/c/npm", UV_CACHE_DIR: "/c/uv", PIP_CACHE_DIR: "/c/pip" });
+    expect(explicit.npm_config_cache).toBe("/c/npm");
+    expect(explicit.UV_CACHE_DIR).toBe("/c/uv");
+    expect(explicit.PIP_CACHE_DIR).toBe("/c/pip");
+  });
+
   it("runs commands with that environment", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sf-sb-"));
     const sb = hostSandbox({ isolatedHome: join(dir, "home"), workspace: dir, toolDir: join(dir, "tools") });

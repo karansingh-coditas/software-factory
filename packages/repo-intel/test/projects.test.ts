@@ -38,7 +38,7 @@ describe("project discovery", () => {
         : ["backend:install", "backend:lint", "backend:test", "frontend:build", "frontend:install", "frontend:lint", "frontend:test"],
     );
     expect(byId["frontend:test"]).toMatchObject({ cwd: "frontend", command: "npm test" });
-    expect(byId["frontend:install"]).toMatchObject({ cwd: "frontend", command: "npm ci" });
+    expect(byId["frontend:install"]).toMatchObject({ cwd: "frontend", command: "npm ci --prefer-offline --no-audit --no-fund" });
     expect(byId["backend:test"]!.cwd).toBe("backend");
     // No root-level Python check that would run pytest from the wrong folder.
     expect(p.commands.some((c) => c.cwd === "" && c.kind === "test")).toBe(false);

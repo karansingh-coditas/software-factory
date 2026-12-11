@@ -353,7 +353,7 @@ export function DiffView({ text }: { text: string }) {
   const files = useMemo(() => parseDiff(text), [text]);
   if (!files.length) return <div className="muted">No changes.</div>;
   return (
-    <div>
+    <div className="diff-list">
       {files.map((f) => (
         <div className="diff" key={f.path}>
           <div className="diff-file">

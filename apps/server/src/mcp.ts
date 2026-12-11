@@ -3,12 +3,20 @@
  * tools / enabled, remove, test the connection, and OAuth sign-in. Secrets never leave the server:
  * views mask stored values, and the UI sends KEEP_SECRET for a value it did not change.
  */
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { DEFAULT_MCP_AGENTS, DEFAULT_MCP_DENY, KEEP_SECRET, maskSpec, MCP_AGENT_ROLES, McpConfigError, type McpServerSpec } from "@factory/config";
 import { loginMcpServer, testMcpServer, type FactoryPiRuntime, type McpTestResult } from "@factory/pi-runtime";
 import type { McpOverview, McpServerView } from "./api.ts";
 import { HttpError } from "./manager.ts";
 
 type Status = McpTestResult & { at: string };
+
+/** Hide the machine-specific project location: paths under the project root show as root_project_dir/… */
+function displayPath(file: string): string {
+  const rel = relative(process.cwd(), resolve(file));
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return file;
+  return `root_project_dir/${rel.split(sep).join("/")}`;
+}
 
 export function createMcpApi(rt: FactoryPiRuntime) {
   const status = new Map<string, Status>();
@@ -39,7 +47,7 @@ export function createMcpApi(rt: FactoryPiRuntime) {
     const { errors } = rt.mcp.all();
     const problemOf = (name: string) => errors.find((e) => e.includes(`"${name}"`));
     return {
-      configPath: rt.mcp.store.file,
+      configPath: displayPath(rt.mcp.store.file),
       canEncrypt: rt.mcp.store.canEncrypt,
       roles: [...MCP_AGENT_ROLES],
       defaultAgents: DEFAULT_MCP_AGENTS,

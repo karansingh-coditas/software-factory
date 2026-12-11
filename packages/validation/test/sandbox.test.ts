@@ -99,9 +99,9 @@ describe("trust gate", () => {
 });
 
 describe("security config", () => {
-  it("defaults to auto sandbox and refusing untrusted repos; parses overrides", () => {
+  it("defaults to host sandbox and refusing untrusted repos; parses overrides", () => {
     const base = { LLM_BASE_URL: "http://x", LLM_API_KEY: "k", LLM_MODEL_ID: "m" };
-    expect(loadConfig(base).security).toMatchObject({ sandbox: "auto", untrusted: "refuse", trustedSources: [] });
+    expect(loadConfig(base).security).toMatchObject({ sandbox: "host", untrusted: "refuse", trustedSources: [] });
     const c = loadConfig({ ...base, FACTORY_SANDBOX: "container", FACTORY_TRUSTED_SOURCES: "https://github.com/a/, https://gitlab.com/b", FACTORY_SANDBOX_IMAGE_NODE: "node:20", FACTORY_SANDBOX_MEMORY: "8g" }).security;
     expect(c).toMatchObject({ sandbox: "container", trustedSources: ["https://github.com/a/", "https://gitlab.com/b"], memory: "8g" });
     expect(c.images.node).toBe("node:20");

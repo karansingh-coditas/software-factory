@@ -149,7 +149,7 @@ function SandboxNotice({ info, remote, trusted, setTrusted }: { info: ServerInfo
   if (info.sandbox === "refuse") return <div className="error">Container isolation is required (FACTORY_SANDBOX=container) but no Docker/Podman engine was found.</div>;
   return (
     <div className="notice warn">
-      <b>Not isolated:</b> no container engine was found, so the repository's install and test scripts run on this machine as you (with a scrubbed environment and a throwaway home folder).
+      <b>Not isolated:</b> repository scripts run on this machine as you (hardened environment). Container isolation is off (FACTORY_SANDBOX=host).
       {remote ? (
         <label className="check">
           <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} /> I trust this repository to run its scripts on my machine

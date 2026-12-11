@@ -130,8 +130,8 @@ npm run factory -- run --repo https://github.com/you/repo.git --task "..."
 npm run factory -- eval                                # 8 graded tasks on fixture repos
 ```
 
-The factory runs the repository's own install/build/test scripts, as a CI runner would. Until per-run
-containers land (P6), only run it on repositories you trust.
+The factory runs the repository's own install/build/test scripts, as a CI runner would. Scripts run on the host by default
+(`FACTORY_SANDBOX=host`, hardened environment), so only run it on repositories you trust; Docker/Podman containers are opt-in via `FACTORY_SANDBOX=auto|container`.
 
 ## Development
 

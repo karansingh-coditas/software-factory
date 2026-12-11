@@ -30,8 +30,9 @@ export interface LlmConfig {
 export interface SecurityConfig {
   /**
    * Where the repository's own scripts (installs, builds, tests) run:
-   * "container" requires Docker/Podman; "host" runs them as your user (not isolated);
-   * "auto" uses a container when an engine is available, otherwise the host.
+   * "host" (default) runs them as your user in a hardened environment (not isolated);
+   * "container" requires Docker/Podman; "auto" uses a container when an engine is available,
+   * otherwise the host. "auto"/"container" are opt-in (slow on Windows).
    */
   sandbox: "auto" | "container" | "host";
   containerEngine?: "docker" | "podman";
@@ -72,7 +73,7 @@ export const DEFAULT_SANDBOX_IMAGES: Record<string, string> = {
 };
 
 function loadSecurity(env: Record<string, string>, problems: string[]): SecurityConfig {
-  const sandbox = (env.FACTORY_SANDBOX?.trim() || "auto") as SecurityConfig["sandbox"];
+  const sandbox = (env.FACTORY_SANDBOX?.trim() || "host") as SecurityConfig["sandbox"];
   if (!["auto", "container", "host"].includes(sandbox)) problems.push("FACTORY_SANDBOX must be auto, container or host");
   const engine = env.FACTORY_CONTAINER_ENGINE?.trim() as SecurityConfig["containerEngine"] | undefined;
   if (engine && !["docker", "podman"].includes(engine)) problems.push("FACTORY_CONTAINER_ENGINE must be docker or podman");

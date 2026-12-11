@@ -93,11 +93,11 @@ npm run factory -- run --repo <git-url-or-path> --task "Fix the off-by-one in pa
 
 clones the repository into `.factory/runs/<runId>/workspace`, then:
 
-1. **Analyze** — detects the stack and its install/build/typecheck/lint/test commands, installs dependencies, records a **baseline** of which checks pass before any change.
+1. **Analyze** — detects the stack and its install/build/typecheck/lint/test commands, installs dependencies (different project dirs in parallel, reusing your own npm/uv/pip caches). No checks run on the unchanged code at this stage; new empty-repository scaffolds are the exception and run all checks upfront.
 2. **Triage** — an agent turns the request into a typed brief (requirements, assumptions, tier, blocking questions). Blocking questions stop the run (`needs_input`).
 3. **Branch** — creates `factory/<type>-<slug>-<id>`. The default branch is never touched.
 4. **Implement** — an agent edits the code with the relevant files pre-loaded, and can run the repo's checks via `run_check` (named checks only, no arbitrary shell).
-5. **Validate** — reruns the checks; only checks that passed in the baseline and fail now count against the change. New failures go back to the agent (up to 2 fix attempts).
+5. **Validate** — reruns the checks; a failing check is re-run once on the original code (via `git stash`) and only counts against the change if it passed there (results cached per run, logged as `logs/baseline-<id>.log`). Files a check modifies that were clean before are treated as tooling output and kept out of the change; files the change touches that a check rewrites (formatters) are kept as rewritten, with a warning. New failures go back to the agent (up to 2 fix attempts).
 6. **Hygiene** — blocks diffs containing credentials or conflict markers.
 7. **Commit** — (P1) one local commit on the factory branch; since P4, a commit plan awaiting approval, and a push only after explicit confirmation.
 
@@ -110,7 +110,7 @@ Every run leaves an audit trail: `events.jsonl`, typed artifacts (brief, baselin
 | `packages/pi-runtime` | `invokeAgent()`: fresh, locked-down Pi session → schema-validated result. Guard extension, secret redaction, error classification, rate-limit retry. |
 | `packages/git` | Clone, inspect, branch, stage/diff, local commit. Refuses protected branches. No push. |
 | `packages/repo-intel` | Inventory, stack detection, command discovery; symbol index, dependency graph, BM25, repo map, conventions. |
-| `packages/validation` | Runs checks with a scrubbed environment and timeouts, baseline comparison, diff hygiene. |
+| `packages/validation` | Runs checks with a scrubbed environment and timeouts, lazy baseline comparison, diff hygiene. |
 | `packages/agents` | Triage, Explorer, Planner, Implementer, Failure Analyst and Reviewer specs/prompts; plan validation; finding normalisation; context packs; `run_check` tool. |
 | `packages/orchestrator` | The run pipeline: tiering, unit loop with snapshots/rollback, review ⇄ correction loop. |
 | `apps/cli` | `run`, `serve`, `runs`, `commits`, `approve`, `push`, `eval`, `config:generate`, `models:qualify`. |
@@ -129,6 +129,8 @@ npm run factory -- models:qualify --trials 3           # is this model good enou
 npm run factory -- run --repo https://github.com/you/repo.git --task "..."
 npm run factory -- eval                                # 8 graded tasks on fixture repos
 ```
+
+Per-project tool directories (Python venvs, JVM/.NET caches) persist under `.factory/envs/<key>/` (`<FACTORY_HOME>/envs`), locked per run (a concurrent run on the same project gets its own per-run dir) and pruned at run start when unused for 60 days.
 
 The factory runs the repository's own install/build/test scripts, as a CI runner would. Scripts run on the host by default
 (`FACTORY_SANDBOX=host`, hardened environment), so only run it on repositories you trust; Docker/Podman containers are opt-in via `FACTORY_SANDBOX=auto|container`.

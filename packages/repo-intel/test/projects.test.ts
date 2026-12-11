@@ -50,6 +50,18 @@ describe("project discovery", () => {
     }
   });
 
+  it("does not add a root pytest check for a requirements.txt backend's .py files (they'd run twice)", () => {
+    const ws = repo({
+      "package.json": JSON.stringify({ scripts: { build: "vite build" } }),
+      "backend/requirements.txt": "fastapi\n",
+      "backend/main.py": "",
+      "backend/test_api.py": "def test_x():\n    assert True\n",
+    });
+    const p = analyzeRepo(ws, { toolDir: join(dirname(ws), "tools") });
+    expect(p.commands.filter((c) => c.kind === "test").map((c) => c.id)).toEqual(["backend:test"]);
+    expect(p.projects.some((x) => x.dir === "" && x.stack === "python")).toBe(false);
+  });
+
   it("uses a venv + pip outside the workspace for Python projects without uv", () => {
     const ws = repo({ "pyproject.toml": PYPROJECT, "requirements-dev.txt": "pytest\n", "tests/test_a.py": "def test_a():\n    pass\n" });
     const toolDir = join(dirname(ws), "tools");

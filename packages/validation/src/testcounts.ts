@@ -53,8 +53,8 @@ export function parseTestCounts(output: string): TestCounts | undefined {
   const dotnet = last(/Failed:\s+(\d+), Passed:\s+(\d+), Skipped:\s+(\d+), Total:\s+(\d+)/g, s);
   if (dotnet) return counts(Number(dotnet[2]), Number(dotnet[1]), Number(dotnet[4]) - Number(dotnet[3]));
 
-  // pytest: "===== 2 failed, 14 passed in 0.31s =====" (also "14 passed in 0.2s")
-  const pytest = last(/^=+ (.*?\d+ (?:passed|failed).*?) in [\d.]+s/gm, s);
+  // pytest: "===== 2 failed, 14 passed in 0.31s =====", and with -q no border: "229 passed, 1 warning in 6.05s"
+  const pytest = last(/^(?:=+ )?(\d+ \w+(?:, \d+ \w+)*) in [\d.]+s\b/gm, s);
   if (pytest) {
     const t = pytest[1]!;
     return counts(num(/(\d+) passed/.exec(t)) ?? 0, (num(/(\d+) failed/.exec(t)) ?? 0) + (num(/(\d+) errors?/.exec(t)) ?? 0));

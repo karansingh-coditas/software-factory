@@ -233,7 +233,7 @@ function InstructionsComposer({ detail, after }: { detail: RunDetail; after: (p:
         onChange={(e) => setText(e.target.value)}
         placeholder="Tell the factory what else to do, change, or consider…"
         aria-label="Additional instructions"
-        rows={2}
+        rows={1}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -243,8 +243,7 @@ function InstructionsComposer({ detail, after }: { detail: RunDetail; after: (p:
       />
       {error ? <div className="error" style={{ marginTop: 6 }}>{error}</div> : null}
       <div className="composer-foot">
-        <span className="hint grow">The requirements are updated and the remaining work re-planned. Shift+Enter for a new line.</span>
-        <span className="kbd-chip">Enter to send</span>
+        <span className="kbd-chip" title="Shift+Enter for a new line">Enter to send</span>
         <button className="btn" disabled={!ready} onClick={() => send("interrupt")} title="Stop the current step and restart it with your instructions">
           Interrupt &amp; apply now
         </button>
@@ -572,9 +571,26 @@ function Details({ detail, events, phase, onClearPhase, after }: { detail: RunDe
   useEffect(() => {
     if (phase) setTab("activity");
   }, [phase]);
+  // Fetched up front (and again as the run moves on) so the tab can be greyed out while there is no diff.
   useEffect(() => {
-    if (tab === "changes") void api.diff(detail.runId).then(setDiff).catch(() => setDiff(""));
-  }, [tab, detail.runId, detail.status]);
+    let live = true;
+    void api.diff(detail.runId).then((d) => live && setDiff(d)).catch(() => live && setDiff(""));
+    return () => {
+      live = false;
+    };
+  }, [detail.runId, detail.status, detail.stage, detail.running]);
+  const reports = useReports(detail, events);
+  const latest = reports.at(-1);
+  /** Why a tab has nothing to show; undefined when it has content. Empty tabs are greyed out and say this on hover. */
+  const empty: Record<string, string | undefined> = {
+    activity: events.length ? undefined : "No activity yet.",
+    plan: detail.brief ? undefined : "The task brief appears after triage.",
+    review: detail.review ? undefined : detail.running ? "Review runs after implementation." : "This run was not reviewed.",
+    changes: diff === undefined ? "Checking for changes…" : diff.trim() ? undefined : detail.running ? "The change appears once the work is done." : "This run made no changes.",
+    questions: detail.askedQuestions?.length ? undefined : "The factory has not asked anything.",
+    instructions: detail.changes?.length ? undefined : detail.actions.change ? "No instructions sent yet. Use the box below." : "No instructions were sent to this run.",
+    status: reports.length ? undefined : detail.running ? "The first status report arrives a few minutes into the run." : "This run has no status reports.",
+  };
   const tabs = [
     ["activity", "Activity"],
     ["plan", "Brief & plan"],
@@ -584,23 +600,28 @@ function Details({ detail, events, phase, onClearPhase, after }: { detail: RunDe
     ["instructions", `Instructions${detail.changes?.length ? ` (${detail.changes.length})` : ""}`],
   ] as const;
   const openQuestions = detail.actions.answerQuestions ? (detail.askedQuestions ?? []).filter((q) => q.status === "open").length : 0;
-  const reports = useReports(detail, events);
-  const latest = reports.at(-1);
+  const tabProps = (id: string, title?: string) => {
+    const reason = empty[id];
+    return {
+      className: `tab ${id === "status" ? "status-tab" : ""} ${tab === id ? "active" : ""} ${reason ? "empty" : ""}`,
+      "aria-disabled": !!reason,
+      title: reason ?? title,
+      onClick: () => {
+        if (!reason) setTab(id);
+      },
+    };
+  };
   return (
     <div className="card">
       <div className="tabs">
         {tabs.map(([id, label]) => (
-          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>
+          <button key={id} {...tabProps(id)}>
             {label}
             {id === "questions" && openQuestions ? <span className="pill warn" style={{ marginLeft: 6 }} title="Open questions: the run is going with the recommended option">{openQuestions} open</span> : null}
           </button>
         ))}
         <span className="grow" />
-        <button
-          className={`tab status-tab ${tab === "status" ? "active" : ""}`}
-          onClick={() => setTab("status")}
-          title={latest ? `Latest status report: ${timeOf(latest.at)}` : "Status reports appear every few minutes while the run works"}
-        >
+        <button {...tabProps("status", latest ? `Latest status report: ${timeOf(latest.at)}` : undefined)}>
           📋 Status{latest ? <span className="pill">{timeOf(latest.at)}</span> : null}
         </button>
       </div>

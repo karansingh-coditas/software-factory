@@ -139,6 +139,8 @@ button.step:not(:disabled):hover { border-color: currentColor; }
 
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; overflow-x: auto; }
 .tab { white-space: nowrap; }
+.tab.empty { color: var(--muted); opacity: .45; cursor: not-allowed; }
+.tab.empty.active { border-bottom-color: var(--border); }
 .tab { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 550; border-bottom: 2px solid transparent; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .tabs .grow { flex: 1; }
@@ -162,13 +164,13 @@ button.step:not(:disabled):hover { border-color: currentColor; }
 .changes-list li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
 .changes-list .text { white-space: pre-wrap; word-break: break-word; }
 .change-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
-.composer { margin-top: 14px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+.composer { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--panel-2); }
 .composer:focus-within { border-color: var(--accent); }
-.composer-label { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
-.composer textarea { border: 0; padding: 4px 0; background: transparent; min-height: 44px; resize: none; }
+.composer-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.composer textarea { border: 0; padding: 2px 0; background: transparent; min-height: 0; resize: none; }
 .composer textarea:focus { outline: none; }
-.composer-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 6px; }
-.composer-foot .grow { flex: 1; min-width: 180px; }
+.composer-foot { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.composer-foot .btn { padding: 3px 10px; font-size: 12.5px; }
 .kbd-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
 .composer-note { margin-top: 14px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
 .log .linkish { margin-left: 8px; background: none; border: 0; padding: 0; color: var(--info); font: inherit; text-decoration: underline; cursor: pointer; }

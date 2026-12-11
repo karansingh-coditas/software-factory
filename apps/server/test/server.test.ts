@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { git } from "@factory/git";
 import { readAudit } from "@factory/orchestrator";
@@ -103,6 +103,34 @@ describe("web server API", { timeout: 180_000 }, () => {
 
     const list = await api<{ runId: string; status: string }[]>("GET", "/runs");
     expect(list.json.find((r) => r.runId === runId)?.status).toBe("pushed");
+  });
+
+  it("looks a repository up (name + branches) and runs on the branch the user picked", async () => {
+    const { api, finish, source, mainBefore, manager } = await boot((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
+    await git(source, ["branch", "zeta", "main"]);
+    await git(source, ["switch", "-q", "-c", "dev", "main"]);
+    await git(source, ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "dev work"]);
+    const devSha = (await git(source, ["rev-parse", "HEAD"])).stdout.trim();
+    await git(source, ["switch", "-q", "main"]);
+
+    const info = await api<{ name: string; defaultBranch: string; branches: string[]; empty: boolean }>("POST", "/repos/inspect", { repo: source });
+    expect(info.status).toBe(200);
+    expect(info.json).toMatchObject({ name: basename(source), defaultBranch: "main", branches: ["main", "dev", "zeta"], empty: false });
+    expect((await api("POST", "/repos/inspect", { repo: "Z:/definitely/not/here" })).status).toBe(400);
+
+    const { runId } = (await api<{ runId: string }>("POST", "/runs", { repo: source, branch: "dev", task: "Fix slugify trailing hyphen" })).json;
+    const detail = await finish(runId);
+    expect(detail.status).toBe("awaiting_approval");
+    expect(detail.baseBranch).toBe("dev");
+    const approved = await api<RunDetail>("POST", `/runs/${runId}/approve`);
+    expect(approved.json.status).toBe("committed");
+    const ws = join(manager.homeDir, "runs", runId, "workspace");
+    expect((await git(ws, ["rev-parse", `${approved.json.commits![0]!.sha}^`])).stdout.trim()).toBe(devSha);
+    expect((await git(source, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
+
+    const missing = await finish((await api<{ runId: string }>("POST", "/runs", { repo: source, branch: "nope", task: "x" })).json.runId);
+    expect(missing.status).toBe("failed");
+    expect(missing.error).toMatch(/Branch "nope" does not exist/);
   });
 
   it("answers clarifying questions by starting a follow-up run that carries the answers", async () => {

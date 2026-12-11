@@ -20,6 +20,8 @@ interface ActiveRun {
 
 export interface StartRun {
   source: string;
+  /** Branch to start from; default: the repository's default branch. */
+  baseBranch?: string;
   task: string;
   parentRunId?: string;
   /** User vouches for the repository (needed for remote sources when no container engine exists). */
@@ -81,6 +83,7 @@ export class RunManager {
     run.done = runTask({
       ...this.opts.runDefaults,
       source: req.source,
+      ...(req.baseBranch ? { baseBranch: req.baseBranch } : {}),
       task: req.task,
       rt: this.rt,
       runId,

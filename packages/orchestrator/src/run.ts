@@ -24,7 +24,7 @@ import {
   triageSpec,
   type ExplorationResult,
 } from "@factory/agents";
-import { changedBetween, cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
+import { changedBetween, checkoutBranch, cloneRepo, createWorkingBranch, factoryBranchName, git, inspectRepo, remoteUrl, revParse, snapshotWorkspace, stageAndDiff } from "@factory/git";
 import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile } from "@factory/repo-intel";
 import { checkDiffHygiene, passed, runCommand, type CommandResult } from "@factory/validation";
 import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.ts";
@@ -54,6 +54,7 @@ export * from "./sandboxing.ts";
 export * from "./envs.ts";
 export * from "./audit.ts";
 export * from "./credentials.ts";
+export * from "./source.ts";
 export * from "./lessons.ts";
 export * from "./learn.ts";
 export * from "./scaffold.ts";
@@ -115,7 +116,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
 
   try {
     writeFileSync(join(runDir, "task.md"), opts.task.trim() + "\n");
-    const meta: RunMeta = { runId, source: opts.source, task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}), ...(opts.trusted ? { trusted: true } : {}), model: opts.rt.config.llm.modelId, ...(Object.keys(opts.rt.config.llm.roleModelIds).length ? { roleModels: opts.rt.config.llm.roleModelIds } : {}) };
+    const meta: RunMeta = { runId, source: opts.source, ...(opts.baseBranch ? { baseBranch: opts.baseBranch } : {}), task: opts.task.trim(), startedAt: new Date(started).toISOString(), ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}), ...(opts.trusted ? { trusted: true } : {}), model: opts.rt.config.llm.modelId, ...(Object.keys(opts.rt.config.llm.roleModelIds).length ? { roleModels: opts.rt.config.llm.roleModelIds } : {}) };
     writeFileSync(join(runDir, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
 
     // ── PREPARE ──────────────────────────────────────────────────────────────
@@ -145,11 +146,15 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     const cloneAuth = credentialFor(opts.rt.config, opts.source);
     if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", username: cloneAuth.username } });
     await cloneRepo(opts.source, ws, cloneAuth);
+    if (opts.baseBranch) await checkoutBranch(ws, opts.baseBranch);
     const gitState = await inspectRepo(ws);
+    // Work starts from (and is later compared against) the checked-out branch: the chosen one, or the default.
+    const baseBranch = opts.baseBranch ?? gitState.defaultBranch;
     save("git_state.json", gitState);
     if (gitState.hasSubmodules) emit({ type: "warn", message: "Repository has submodules; they were not cloned and will not be modified." });
     if (gitState.usesLfs) emit({ type: "warn", message: "Repository uses Git LFS; large files may be pointers only." });
     result.defaultBranch = gitState.defaultBranch ?? undefined;
+    if (baseBranch) result.baseBranch = baseBranch;
     let baseSha: string;
     let boot: Extract<BootstrapOutcome, { kind: "ready" }> | undefined;
     if (gitState.empty || !gitState.headSha) {
@@ -163,7 +168,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       result.branch = b.branch;
     } else {
       baseSha = gitState.headSha;
-      emit({ type: "stage", stage: "prepare", status: "done", detail: `default branch ${gitState.defaultBranch} @ ${gitState.headSha.slice(0, 8)}` });
+      emit({ type: "stage", stage: "prepare", status: "done", detail: `${baseBranch === gitState.defaultBranch ? "default branch" : "branch"} ${baseBranch} @ ${gitState.headSha.slice(0, 8)}` });
     }
     result.baseSha = baseSha;
     ctx.baseSha = baseSha;
@@ -428,6 +433,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       branch,
       baseSha,
       defaultBranch: gitState.defaultBranch,
+      baseBranch,
       remote: { name: "origin", url: await remoteUrl(ws) },
       identity: ctx.identity,
       brief,
@@ -451,9 +457,9 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     if (!opts.autoCommit) return finish("awaiting_approval");
 
     const approved = await approveCommits(state);
-    if (gitState.defaultBranch) {
-      const after = await revParse(ws, `refs/heads/${gitState.defaultBranch}`);
-      if (after && after !== baseSha) return fail("commit", `Default branch ${gitState.defaultBranch} moved during the run (${after}); aborting.`);
+    if (baseBranch) {
+      const after = await revParse(ws, `refs/heads/${baseBranch}`);
+      if (after && after !== baseSha) return fail("commit", `Base branch ${baseBranch} moved during the run (${after}); aborting.`);
     }
     const last = approved.shas.at(-1)!;
     const message = (await git(ws, ["log", "-1", "--format=%B", last])).stdout;

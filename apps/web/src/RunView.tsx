@@ -85,7 +85,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
         </div>
         <div className="facts">
           <span>Repo <b className="mono">{detail.source}</b></span>
-          {detail.branch ? <span>Branch <b className="mono">{detail.branch}</b></span> : null}
+          {detail.branch ? <span>Branch <b className="mono">{detail.branch}</b>{detail.baseBranch ? <> from <b className="mono">{detail.baseBranch}</b></> : null}</span> : null}
           {detail.tier ? <span>Tier <b>{detail.tier}</b></span> : null}
           {detail.usage ? <span><b>{detail.usage.agentCalls}</b> agent calls · <b>{formatTokens(detail.usage.inputTokens + detail.usage.outputTokens)}</b> tokens</span> : null}
           {detail.durationMs ? <span><b>{Math.round(detail.durationMs / 1000)}s</b></span> : null}
@@ -381,7 +381,7 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
         </p>
       ) : detail.actions.pullRequest ? (
         <>
-          <p className="hint">Open a pull request for this branch against the default branch. Its description lists the requirements, commits, checks, review notes and assumptions.</p>
+          <p className="hint">Open a pull request for this branch against {detail.baseBranch ? <span className="mono">{detail.baseBranch}</span> : "the default branch"}. Its description lists the requirements, commits, checks, review notes and assumptions.</p>
           {error ? <div className="error" style={{ marginBottom: 8 }}>{error}</div> : null}
           <div className="row">
             <button className="btn primary" disabled={busy} onClick={() => void run(() => after(api.pullRequest(detail.runId, draft)))}>

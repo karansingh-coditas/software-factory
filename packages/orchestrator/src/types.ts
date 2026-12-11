@@ -59,6 +59,8 @@ export interface RunResult {
   runDir: string;
   workspaceDir: string;
   defaultBranch?: string;
+  /** The branch the work started from (the default branch unless another was chosen). */
+  baseBranch?: string;
   baseSha?: string;
   branch?: string;
   commitSha?: string;
@@ -112,6 +114,8 @@ export interface RunUsage {
 export interface RunOptions {
   /** Git URL or local path of the repository. */
   source: string;
+  /** Branch to start from (and open the pull request against). Default: the repository's default branch. */
+  baseBranch?: string;
   task: string;
   rt: FactoryPiRuntime;
   identity?: CommitIdentity;
@@ -165,6 +169,8 @@ export interface RunOptions {
 export interface RunMeta {
   runId: string;
   source: string;
+  /** The branch the run started from, when one was chosen (follow-ups reuse it). */
+  baseBranch?: string;
   task: string;
   startedAt: string;
   parentRunId?: string;

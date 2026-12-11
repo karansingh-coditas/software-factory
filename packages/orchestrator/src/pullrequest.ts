@@ -102,7 +102,7 @@ async function viaApi(r: GitHubRepo, state: RunState, content: { title: string; 
     const list = (await existing.json()) as { html_url: string; number: number; draft?: boolean }[];
     if (list[0]) return { url: list[0].html_url, number: list[0].number, draft: !!list[0].draft };
   }
-  const res = await fetchImpl(base, { method: "POST", headers, body: JSON.stringify({ title: content.title, head: state.branch, base: state.defaultBranch, body: content.body, draft }) });
+  const res = await fetchImpl(base, { method: "POST", headers, body: JSON.stringify({ title: content.title, head: state.branch, base: state.baseBranch ?? state.defaultBranch, body: content.body, draft }) });
   const data = (await res.json().catch(() => ({}))) as { html_url?: string; number?: number; draft?: boolean; message?: string; errors?: { message?: string }[] };
   if (!res.ok || !data.html_url) {
     const detail = [data.message, ...(data.errors ?? []).map((e) => e.message)].filter(Boolean).join("; ");
@@ -121,7 +121,7 @@ async function viaGh(r: GitHubRepo, state: RunState, content: { title: string; b
   writeFileSync(bodyFile, content.body);
   try {
     const repoArg = r.host === "github.com" ? `${r.owner}/${r.repo}` : `${r.host}/${r.owner}/${r.repo}`;
-    const args = ["pr", "create", "--repo", repoArg, "--head", state.branch, "--base", state.defaultBranch!, "--title", content.title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])];
+    const args = ["pr", "create", "--repo", repoArg, "--head", state.branch, "--base", (state.baseBranch ?? state.defaultBranch)!, "--title", content.title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])];
     const out = await new Promise<string>((resolve, reject) =>
       execFile("gh", args, { windowsHide: true, timeout: 60_000, env: { ...process.env, GH_PROMPT_DISABLED: "1" } }, (err, stdout, stderr) => (err ? reject(new Error(`gh pr create failed: ${stderr.trim() || err.message}`)) : resolve(stdout))),
     );
@@ -158,6 +158,6 @@ export async function createPullRequest(
   const pr: PullRequestInfo = { ...made, createdAt: new Date().toISOString(), via };
   const next: RunState = { ...state, pullRequest: pr, updatedAt: pr.createdAt };
   saveRunState(next);
-  audit(homeOfRunDir(state.runDir), { ...(opts.actor ? { actor: opts.actor } : {}), action: "pr.create", runId: state.runId, detail: { url: pr.url, branch: state.branch, base: state.defaultBranch, via } });
+  audit(homeOfRunDir(state.runDir), { ...(opts.actor ? { actor: opts.actor } : {}), action: "pr.create", runId: state.runId, detail: { url: pr.url, branch: state.branch, base: state.baseBranch ?? state.defaultBranch, via } });
   return { state: next, pr, created: true };
 }

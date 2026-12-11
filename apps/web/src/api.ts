@@ -1,7 +1,7 @@
 /** Typed client for the factory server. The session token comes from the served page. */
-import type { RunDetail, RunListItem, ServerInfo, StatsResponse } from "../../server/src/api.ts";
+import type { RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse } from "../../server/src/api.ts";
 
-export type { RunDetail, RunListItem, ServerInfo, StatsResponse };
+export type { RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse };
 
 const metaToken = document.querySelector<HTMLMetaElement>('meta[name="factory-token"]')?.content ?? "";
 // In `vite dev` the page is not served by the factory; allow ?token=... in the URL instead.
@@ -37,7 +37,10 @@ export const api = {
   run: (id: string) => call<RunDetail>("GET", `/runs/${id}`),
   diff: (id: string) => call<string>("GET", `/runs/${id}/diff`),
   log: (id: string, name: string) => call<string>("GET", `/runs/${id}/logs/${encodeURIComponent(name)}`),
-  start: (repo: string, task: string, trusted = false) => call<{ runId: string }>("POST", "/runs", { repo, task, trusted }),
+  /** A repository's name and branches (no clone), before starting a run on it. */
+  inspect: (repo: string) => call<SourceInfo>("POST", "/repos/inspect", { repo }),
+  start: (repo: string, task: string, trusted = false, branch?: string) =>
+    call<{ runId: string }>("POST", "/runs", { repo, task, trusted, ...(branch ? { branch } : {}) }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),
   answer: (id: string, answers: Record<string, string>) => call<{ runId: string }>("POST", `/runs/${id}/answer`, { answers }),
   retry: (id: string, guidance: string) => call<{ runId: string }>("POST", `/runs/${id}/retry`, { guidance }),

@@ -30,8 +30,9 @@ const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../eva
 const USAGE = `Usage:
 
   Run a task
-    factory run --repo <url|path> (--task "<text>" | --task-file <path>) [--auto-commit] [--trust]
-        Clone, understand, plan, implement, review. Stops with a commit plan awaiting your approval
+    factory run --repo <url|path> [--branch <name>] (--task "<text>" | --task-file <path>) [--auto-commit] [--trust]
+        Clone, understand, plan, implement, review. Starts from --branch (default: the default branch).
+        Stops with a commit plan awaiting your approval
         (--auto-commit creates the commits right away). Never pushes.
         --trust: you vouch for a remote repository, so its install/test scripts may run on this
         machine when no container engine (Docker/Podman) is available to isolate them.
@@ -91,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
       delay: { type: "string", default: "0" },
       "rate-limit-wait": { type: "string", default: "30" },
       repo: { type: "string" },
+      branch: { type: "string" },
       task: { type: "string" },
       "task-file": { type: "string" },
       "check-oracles": { type: "boolean" },
@@ -142,6 +144,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(`Factory run on ${source} with ${config.llm.provider}/${config.llm.modelId}\n`);
       const result = await runTask({
         source,
+        ...(values.branch ? { baseBranch: values.branch } : {}),
         task,
         rt,
         rateLimit,
@@ -172,6 +175,7 @@ async function main(argv: string[]): Promise<number> {
       const rt = await createFactoryPiRuntime(config);
       const result = await runTask({
         source: meta.source,
+        ...(meta.baseBranch ? { baseBranch: meta.baseBranch } : {}),
         task: taskWithAnswers(meta.task, questions, answers),
         rt,
         rateLimit,

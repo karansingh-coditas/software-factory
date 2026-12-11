@@ -95,6 +95,48 @@ export async function cloneRepo(source: string, dest: string, auth?: GitAuth): P
   await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest], auth ? { auth } : {});
 }
 
+/** Reject branch names git would not accept (or would read as an option). */
+export function assertSafeBranchName(name: string): void {
+  if (!name || name.startsWith("-") || /[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|@\{|\/\/|^\/|\/$|\.lock$|\.$/.test(name)) {
+    throw new GitError(`Invalid branch name "${name}"`, [], "");
+  }
+}
+
+export interface RemoteBranches {
+  /** The branch the remote's HEAD points at, or null (empty repository / detached HEAD). */
+  defaultBranch: string | null;
+  /** Branch names, default branch first, the rest sorted. Empty for an empty repository. */
+  branches: string[];
+}
+
+/** Branches of a URL or local path without cloning it (`git ls-remote`): fast, and runs none of its code. */
+export async function listRemoteBranches(source: string, auth?: GitAuth): Promise<RemoteBranches> {
+  assertSafeSource(source);
+  if (/^[a-z]+:\/\/[^/]*@/i.test(source)) throw new GitError("Do not put credentials in the repository URL; store them with `factory credentials add`.", [], "");
+  const { stdout } = await git(process.cwd(), ["ls-remote", "--symref", "--", source, "HEAD", "refs/heads/*"], auth ? { auth } : {});
+  let defaultBranch: string | null = null;
+  const names: string[] = [];
+  for (const line of stdout.split("\n")) {
+    const sym = /^ref: refs\/heads\/(\S+)\s+HEAD$/.exec(line);
+    if (sym) defaultBranch = sym[1]!;
+    const head = /^[0-9a-f]{40,64}\s+refs\/heads\/(\S+)$/.exec(line);
+    if (head) names.push(head[1]!);
+  }
+  if (defaultBranch && !names.includes(defaultBranch)) defaultBranch = null; // unborn HEAD
+  const rest = names.filter((n) => n !== defaultBranch).sort((a, b) => a.localeCompare(b));
+  return { defaultBranch, branches: defaultBranch ? [defaultBranch, ...rest] : rest };
+}
+
+/** Switch a fresh clone to `branch` (a branch of origin) so work starts from its tip. */
+export async function checkoutBranch(ws: string, branch: string): Promise<void> {
+  assertSafeBranchName(branch);
+  const current = (await git(ws, ["symbolic-ref", "--short", "-q", "HEAD"], { allowFailure: true })).stdout.trim();
+  if (current === branch) return;
+  const remote = await git(ws, ["show-ref", "--verify", "-q", `refs/remotes/origin/${branch}`], { allowFailure: true });
+  if (remote.code !== 0) throw new GitError(`Branch "${branch}" does not exist in the repository`, [], "");
+  await git(ws, ["switch", "-q", "--track", "-c", branch, `origin/${branch}`]);
+}
+
 export interface GitState {
   empty: boolean;
   headSha: string | null;

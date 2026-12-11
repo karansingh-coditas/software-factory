@@ -27,6 +27,7 @@ function listItem(homeDir: string, runId: string, manager: RunManager): RunListI
   const running = manager.isActive(runId);
   const stage = manager.stageOf(runId);
   const branch = state?.branch ?? summary?.branch;
+  const baseBranch = meta.baseBranch ?? state?.baseBranch ?? summary?.baseBranch;
   const archived = archiveInfo(dir);
   return {
     runId,
@@ -36,6 +37,7 @@ function listItem(homeDir: string, runId: string, manager: RunManager): RunListI
     task: meta.task,
     ...(brief?.summary ? { summary: brief.summary } : {}),
     ...(branch ? { branch } : {}),
+    ...(baseBranch ? { baseBranch } : {}),
     startedAt: meta.startedAt,
     ...(meta.parentRunId ? { parentRunId: meta.parentRunId } : {}),
     ...(archived ? { archived } : {}),

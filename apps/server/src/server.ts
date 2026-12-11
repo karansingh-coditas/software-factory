@@ -31,6 +31,7 @@ import {
   computeStats,
   createPullRequest,
   githubTokenFor,
+  inspectSource,
   saveCommitPlan,
   taskWithAnswers,
   taskWithGuidance,
@@ -98,6 +99,12 @@ const str = (v: unknown, name: string): string => {
   if (typeof v !== "string" || !v.trim()) throw new HttpError(400, `"${name}" is required`);
   return v;
 };
+/** An optional string field: absent/empty → undefined, anything else must be a string. */
+const optStr = (v: unknown, name: string): string | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  if (typeof v !== "string") throw new HttpError(400, `"${name}" must be a string`);
+  return v.trim() || undefined;
+};
 
 function tokensEqual(a: string, b: string): boolean {
   const x = Buffer.from(a);
@@ -120,6 +127,11 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
   const summaryOf = (id: string): RunResult | undefined => {
     const f = join(runDirOf(id), "artifacts", "run_summary.json");
     return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as RunResult) : undefined;
+  };
+  /** A follow-up starts from the same branch as the run it continues. */
+  const followupBase = (id: string) => {
+    const b = metaOf(id).baseBranch;
+    return b ? { baseBranch: b } : {};
   };
   const resolveSource = (repo: string) => {
     const r = repo.trim();
@@ -169,9 +181,15 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       }
       case "GET /runs":
         return send(res, 200, listRunItems(homeDir, manager, { archived: url.searchParams.get("archived") === "1" }));
+      case "POST /repos/inspect": {
+        // Name and branches of a repository, before a run is started on it (no clone).
+        const body = await readBody(req);
+        return send(res, 200, await inspectSource(manager.config, resolveSource(str(body.repo, "repo"))));
+      }
       case "POST /runs": {
         const body = await readBody(req);
-        const runId = manager.start({ source: resolveSource(str(body.repo, "repo")), task: str(body.task, "task"), trusted: body.trusted === true, actor: WEB_ACTOR() });
+        const baseBranch = optStr(body.branch, "branch");
+        const runId = manager.start({ source: resolveSource(str(body.repo, "repo")), ...(baseBranch ? { baseBranch } : {}), task: str(body.task, "task"), trusted: body.trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "GET /runs/:id": {
@@ -210,13 +228,13 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
         if (summary?.status !== "needs_input" || !summary.questions?.length) throw new HttpError(409, "This run is not waiting for answers");
         const answers = (body.answers ?? {}) as Record<string, string>;
         const task = taskWithAnswers(metaOf(id).task, summary.questions, answers);
-        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
+        const runId = manager.start({ source: metaOf(id).source, ...followupBase(id), task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "POST /runs/:id/retry": {
         const body = await readBody(req);
         const task = taskWithGuidance(metaOf(id).task, str(body.guidance, "guidance"), summaryOf(id)?.error);
-        const runId = manager.start({ source: metaOf(id).source, task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
+        const runId = manager.start({ source: metaOf(id).source, ...followupBase(id), task, parentRunId: id, trusted: metaOf(id).trusted === true, actor: WEB_ACTOR() });
         return send(res, 201, { runId });
       }
       case "POST /runs/:id/accept": {

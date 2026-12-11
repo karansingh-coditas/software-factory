@@ -26,6 +26,8 @@ export interface RunState {
   branch: string;
   baseSha: string;
   defaultBranch: string | null;
+  /** The branch the run started from; pull requests target it. Absent in older runs: the default branch. */
+  baseBranch?: string | null;
   remote: { name: string; url: string | null };
   identity: CommitIdentity;
   brief: TaskBrief;

@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  assertSafeBranchName,
   assertSafeSource,
+  checkoutBranch,
+  listRemoteBranches,
   changedBetween,
   restoreWorkspace,
   snapshotWorkspace,
@@ -102,5 +105,24 @@ describe("git service", () => {
     const sha = await commitStaged(ws, "feat: add b\n\nbody", ID, "main");
     expect((await git(ws, ["log", "-1", "--format=%H %an %s"])).stdout.trim()).toBe(`${sha} T feat: add b`);
     expect((await git(ws, ["config", "--local", "--get", "user.name"], { allowFailure: true })).code).not.toBe(0);
+  });
+
+  it("lists branches without cloning, default first, and checks a chosen one out", async () => {
+    const { origin, ws } = await repo();
+    await git(origin, ["branch", "feature/x"]);
+    await git(origin, ["branch", "alpha"]);
+    expect(await listRemoteBranches(origin)).toEqual({ defaultBranch: "main", branches: ["main", "alpha", "feature/x"] });
+
+    await git(ws, ["fetch", "-q", "origin"]);
+    await checkoutBranch(ws, "feature/x");
+    expect((await inspectRepo(ws)).currentBranch).toBe("feature/x");
+    expect((await inspectRepo(ws)).defaultBranch).toBe("main");
+    await expect(checkoutBranch(ws, "missing")).rejects.toThrow(/does not exist/);
+    for (const bad of ["-x", "a..b", "a b", "x.lock", ""]) expect(() => assertSafeBranchName(bad)).toThrow();
+
+    const empty = join(mkdtempSync(join(tmpdir(), "sf-git-")), "e");
+    await git(tmpdir(), ["init", "-q", "-b", "main", empty]);
+    expect(await listRemoteBranches(empty)).toEqual({ defaultBranch: null, branches: [] });
+    await expect(listRemoteBranches("--upload-pack=x")).rejects.toThrow(/suspicious/);
   });
 });

@@ -2,7 +2,10 @@
  * API contract shared by the server and the web UI (the UI imports these types only).
  */
 import type { HumanQuestion, Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
-import type { CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, UnitOutcome } from "@factory/orchestrator";
+import type { CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, SourceInfo, UnitOutcome } from "@factory/orchestrator";
+
+/** POST /repos/inspect: a repository's name and branches, before starting a run. */
+export type { SourceInfo };
 
 /** GET /stats: metrics without the per-run list, plus the most recent runs for the chart. */
 export type StatsResponse = Omit<FactoryStats, "runs"> & {
@@ -19,6 +22,8 @@ export interface RunListItem {
   task: string;
   summary?: string;
   branch?: string;
+  /** The branch the run started from, when one was chosen. */
+  baseBranch?: string;
   startedAt: string;
   parentRunId?: string;
   /** Present when the run is archived (hidden from the default list; data kept). */

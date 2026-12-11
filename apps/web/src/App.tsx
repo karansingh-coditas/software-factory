@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, TOKEN, type RunListItem, type ServerInfo } from "./api.ts";
+import { api, TOKEN, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
 import { StatusPill, timeAgo } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
 import { Metrics } from "./Metrics.tsx";
@@ -165,6 +165,9 @@ const EXAMPLE_TASK =
 
 function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
   const [repo, setRepo] = useState(() => localStorage.getItem("sf.lastRepo") ?? "");
+  /** Set once the repository was looked up: step 2 (branch + change). */
+  const [project, setProject] = useState<SourceInfo>();
+  const [branch, setBranch] = useState("");
   const [task, setTask] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -174,18 +177,33 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
     api.info().then(setInfo, () => {});
   }, []);
   const remote = /^(https?|ssh|git):\/\/|^[\w.-]+@[\w.-]+:/.test(repo.trim());
-  const start = async () => {
+
+  const act = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
     try {
-      localStorage.setItem("sf.lastRepo", repo);
-      onStarted((await api.start(repo, task, trusted)).runId);
+      await fn();
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
+  // Step 1: look the repository up (name and branches; nothing is cloned yet).
+  const lookUp = () =>
+    act(async () => {
+      const p = await api.inspect(repo.trim());
+      localStorage.setItem("sf.lastRepo", repo.trim());
+      setProject(p);
+      setBranch(p.defaultBranch ?? p.branches[0] ?? "");
+    });
+  // Step 2: start the run on the chosen branch (the default branch needs no explicit choice).
+  const start = () =>
+    act(async () => {
+      const chosen = branch && branch !== project?.defaultBranch ? branch : undefined;
+      onStarted((await api.start(repo.trim(), task, trusted, chosen)).runId);
+    });
+
   return (
     <div className="page" style={{ maxWidth: 760 }}>
       <div className="card spaced">
@@ -194,23 +212,72 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
           The factory clones the repository, understands it, plans and implements the change on a new <span className="mono">factory/…</span> branch, reviews it,
           and stops for your approval. Nothing is pushed until you confirm.
         </p>
-        <label className="field">
-          Repository
-          <input type="text" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/you/repo.git or a local path" spellCheck={false} />
-          <span className="hint">Private repositories: a token stored with <span className="mono">factory credentials add</span>, otherwise your machine's Git credentials.</span>
-        </label>
-        <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
-        <label className="field">
-          What should change?
-          <textarea rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} />
-          <span className="hint">Describe the outcome; be specific about names, messages and edge cases. The factory asks only if something critical is missing.</span>
-        </label>
-        {error ? <div className="error">{error}</div> : null}
-        <div className="row">
-          <button className="btn primary" disabled={busy || !repo.trim() || !task.trim()} onClick={() => void start()}>
-            {busy ? "Starting…" : "Start run"}
-          </button>
-        </div>
+        {!project ? (
+          <>
+            <label className="field">
+              Repository
+              <input
+                type="text"
+                value={repo}
+                onChange={(e) => setRepo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && repo.trim() && !busy) void lookUp();
+                }}
+                placeholder="https://github.com/you/repo.git or a local path"
+                spellCheck={false}
+                autoFocus
+              />
+              <span className="hint">Private repositories: a token stored with <span className="mono">factory credentials add</span>, otherwise your machine's Git credentials.</span>
+            </label>
+            {error ? <div className="error">{error}</div> : null}
+            <div className="row">
+              <button className="btn primary" disabled={busy || !repo.trim()} onClick={() => void lookUp()}>
+                {busy ? "Looking up…" : "Continue"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="project">
+              <div className="project-icon" aria-hidden>{project.name.slice(0, 1).toUpperCase()}</div>
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="project-name">
+                  {project.owner ? <span className="muted">{project.owner} / </span> : null}
+                  {project.name}
+                </div>
+                <div className="mono muted project-source" title={project.source}>{project.source}</div>
+              </div>
+              <button className="btn" disabled={busy} onClick={() => { setProject(undefined); setError(undefined); }}>Change</button>
+            </div>
+            {project.empty ? (
+              <div className="notice ok">This repository is empty: the factory sets up a new project in it.</div>
+            ) : (
+              <label className="field">
+                Branch
+                <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+                  {project.branches.map((b) => (
+                    <option key={b} value={b}>{b}{b === project.defaultBranch ? " (default)" : ""}</option>
+                  ))}
+                </select>
+                <span className="hint">
+                  Work starts from this branch, and the pull request targets it. {project.branches.length} branch{project.branches.length === 1 ? "" : "es"} found.
+                </span>
+              </label>
+            )}
+            <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
+            <label className="field">
+              What should change?
+              <textarea rows={7} value={task} onChange={(e) => setTask(e.target.value)} placeholder={EXAMPLE_TASK} autoFocus />
+              <span className="hint">Describe the outcome; be specific about names, messages and edge cases. The factory asks only if something critical is missing.</span>
+            </label>
+            {error ? <div className="error">{error}</div> : null}
+            <div className="row">
+              <button className="btn primary" disabled={busy || !task.trim() || (!project.empty && !branch)} onClick={() => void start()}>
+                {busy ? "Starting…" : "Start run"}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

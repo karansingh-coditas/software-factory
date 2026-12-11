@@ -1,15 +1,13 @@
 /**
  * Commit decomposition (BLUEPRINT §11.3).
  *
- * Groups: one per completed unit, in plan order. Review corrections to a file are folded into the last
- * group that touched it; corrections to files no unit touched form a final "review" group. A single-unit tier, or a
- * single group, yields one commit. Tiny groups (< 5 changed lines) merge into the next one.
+ * Groups: one per unit of work, in order: the scaffold, every work unit, and every review-correction round
+ * (each recorded as its own unit). Corrections no unit accounts for form a final "review" group.
  *
  * Users may edit subjects/bodies and merge ADJACENT commits. Reordering is not offered: later units may
  * depend on earlier ones, and moving them would create intermediate commits that never existed or built.
  */
 import { readFileSync } from "node:fs";
-import { isSingleUnitTier, normalizeTier } from "@factory/core";
 import { changedBetween, git } from "@factory/git";
 import type { RunState } from "./state.ts";
 
@@ -100,44 +98,16 @@ export async function deriveGroups(state: RunState, groupings: string[][]): Prom
 }
 
 /** Default grouping for a finished run. */
+/**
+ * Default grouping for a finished run: every unit of work is its own commit, in order, whatever the
+ * tier: the scaffold (U0), each work unit, and each review-correction round (R1, R2, ... or M1-R1 inside
+ * a milestone). Nothing is merged automatically; the user may still merge adjacent commits before
+ * approving. Corrections no unit accounts for (older runs) form a final REVIEW commit.
+ */
 export async function defaultGroupings(state: RunState): Promise<string[][]> {
-  const ws = state.workspaceDir;
-  const unitIds = state.units.map((u) => u.unitId);
-  // A new project's scaffold (U0) is always its own first commit; the task's work is grouped after it.
-  if (unitIds[0] === "U0" && unitIds.length > 1) {
-    const rest = await defaultGroupings({ ...state, units: state.units.slice(1), baseSha: state.units[0]!.snapshot });
-    return [["U0"], ...rest];
-  }
-  // Milestones (architectural tier): one commit per milestone, its review corrections included.
-  if (unitIds.some((id) => /^M\d+-/.test(id))) {
-    const byMilestone = new Map<string, string[]>();
-    for (const id of unitIds) {
-      const m = /^(M\d+)-/.exec(id)?.[1] ?? id;
-      byMilestone.set(m, [...(byMilestone.get(m) ?? []), id]);
-    }
-    const groups = [...byMilestone.values()];
-    if (await hasOrphanCorrections(state)) groups.at(-1)!.push(REVIEW_GROUP);
-    return groups;
-  }
-  if (isSingleUnitTier(normalizeTier(state.tier) ?? "routine") || unitIds.length <= 1) {
-    return [[...unitIds, ...(await hasOrphanCorrections(state)) ? [REVIEW_GROUP] : []]];
-  }
-  let groupings: string[][] = unitIds.map((id) => [id]);
+  const groupings: string[][] = state.units.map((u) => [u.unitId]);
   if (await hasOrphanCorrections(state)) groupings.push([REVIEW_GROUP]);
-  // Merge tiny groups (< 5 changed lines) into the next one.
-  const groups = await deriveGroups(state, groupings);
-  const merged: string[][] = [];
-  let carry: string[] = [];
-  groups.forEach((g, i) => {
-    const ids = [...carry, ...g.unitIds];
-    if (g.insertions + g.deletions < 5 && i < groups.length - 1) carry = ids;
-    else {
-      merged.push(ids);
-      carry = [];
-    }
-  });
-  void ws;
-  return merged;
+  return groupings;
 }
 
 async function hasOrphanCorrections(state: RunState): Promise<boolean> {

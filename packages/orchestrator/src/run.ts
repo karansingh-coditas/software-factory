@@ -45,6 +45,7 @@ import { executeUnits, type OnChanges, type UnitsResult } from "./units.ts";
 import { CHANGES_CLOSED, foldChanges, MAX_CHANGE_CYCLES, refreshBrief, settleChanges } from "./replan.ts";
 import { approveCommits, prepareCommitPlan } from "./commits.ts";
 import { saveRunState, type RunState } from "./state.ts";
+import { StatusReporter, teamName } from "./report.ts";
 
 export * from "./types.ts";
 export { tierFloor, maxTier } from "./tiering.ts";
@@ -67,6 +68,7 @@ export * from "./commitplan.ts";
 export * from "./commits.ts";
 export * from "./push.ts";
 export * from "./changes.ts";
+export { renderStatusReport, ReportState, teamName, type StatusReport } from "./report.ts";
 export { MAX_CHANGE_CYCLES, CHANGES_CLOSED } from "./replan.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
 
@@ -89,10 +91,18 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     } catch { /* emit never blocks a submission */ }
   });
   const stopUpdating = ctx.changes.onUpdate(persistChanges);
+  // Status reports every few minutes (FACTORY_REPORT_EVERY_MIN), and one when the run ends.
+  const reportCfg = opts.rt.config.reports;
+  const reporter = new StatusReporter(ctx, {
+    everyMs: opts.reportEveryMs ?? Math.round((reportCfg?.everyMinutes ?? 3) * 60_000),
+    team: teamName(reportCfg?.team, opts.source),
+  });
+  reporter.start();
   let result: RunResult;
   try {
     result = await runPipeline(ctx);
   } finally {
+    reporter.stop();
     ctx.changes.close("The run has finished. Send this as guidance for a follow-up run instead.");
     stopReceiving();
     stopUpdating();
@@ -106,6 +116,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     }
     ctx.save("run_summary.json", { ...result, brief: undefined, plan: undefined });
   }
+  reporter.finish(result);
   // ── LEARN ── (after every run that got far enough to measure anything; never changes the outcome)
   if (ctx.lessons && result.status !== "cancelled" && !opts.signal?.aborted) {
     try {
@@ -244,6 +255,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       // Everything present now (scaffold, lockfiles from installs) is the project's starting point.
       const snap = await snapshotWorkspace(ws, runId, "U0", baseSha, ctx.identity);
       scaffoldOutcome = { unitId: "U0", title: `Scaffold ${boot.template.label}`, status: "done", attempts: 1, snapshot: snap.ref, files: await changedBetween(ws, baseSha, snap.commit), outOfScope: [] };
+      ctx.unitsCommitted++;
       emit({ type: "info", message: `scaffold passes its checks (${ctx.checks.map((c) => c.id).join(", ")}); recorded as U0 (${scaffoldOutcome.files.length} files)` });
     } else {
       // No checks on the unchanged code now: a check runs on the base commit only once it fails on the
@@ -423,6 +435,11 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
         if (isSingleUnitTier(reviewTier) && !isSingleUnitTier(tier)) emit({ type: "info", message: `small change (${sourceFilesChanged.size} source file(s)): single combined review pass` });
         const rev = await reviewAndCorrect(ctx, { brief, plan, tier: reviewTier, head, newFiles });
         if (!rev.superseded || !result.review) result.review = rev.summary;
+        // Each kept correction round is a unit of work with its own commit, in the order it happened.
+        if (rev.corrections.length) {
+          units.outcomes.push(...rev.corrections);
+          result.units = units.outcomes;
+        }
         head = rev.head;
         if (rev.verdict) result.validation = rev.verdict;
         save("review_summary.json", result.review);

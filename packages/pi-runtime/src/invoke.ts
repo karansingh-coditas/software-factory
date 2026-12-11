@@ -98,6 +98,8 @@ export interface AgentUsage {
   durationMs: number;
   invalidSubmissions: number;
   reasks: number;
+  /** USD: provider-billed when reported, else tokens x configured prices (0 when no prices are set). */
+  costUsd: number;
 }
 
 interface OutcomeBase {
@@ -260,6 +262,7 @@ export async function invokeAgent<S extends TSchema>(
       durationMs: Date.now() - started,
       invalidSubmissions,
       reasks,
+      costUsd: Number.isFinite(s.cost) ? s.cost : 0,
     };
   };
   const sessionFile = () => session.getSessionStats().sessionFile;

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeTier, TIER_INFO, type HumanQuestion, type Plan, type TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
-import { archiveInfo, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
+import { archiveInfo, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type StatusReport, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
 import type { RunManager } from "./manager.ts";
 
@@ -68,6 +68,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
   const commitPlan = readJson<CommitPlan>(join(dir, "commit_plan.json"));
   const running = item.status === "running";
   const status = item.status;
+  const reports = readJson<StatusReport[]>(art("status_reports.json")) ?? [];
   const live = manager.changesOf(runId);
   const changes = (live?.changes ?? readJson<ChangeRequest[]>(art("change_requests.json")) ?? []).map((c) => ({ ...c, status: changeStatus(c) }));
 
@@ -95,6 +96,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(questions.length ? { questions } : {}),
     ...(commitPlan ? { commitPlan } : {}),
     ...(changes.length ? { changes } : {}),
+    ...(reports.length ? { reports } : {}),
     ...(state?.escalation ? { escalation: state.escalation } : {}),
     ...(commits ? { commits } : {}),
     ...(state?.pushedAt ? { pushedAt: state.pushedAt } : {}),

@@ -2,7 +2,7 @@
  * API contract shared by the server and the web UI (the UI imports these types only).
  */
 import type { HumanQuestion, Plan, ReviewFinding, TaskBrief, Tier } from "@factory/core";
-import type { ChangeRequest, ChangeStatus, CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, SourceInfo, UnitOutcome } from "@factory/orchestrator";
+import type { ChangeRequest, ChangeStatus, CommitPlan, FactoryStats, ReviewSummary, RunRecord, RunStatus, SourceInfo, StatusReport, UnitOutcome } from "@factory/orchestrator";
 
 /** A mid-run change request as the UI shows it. */
 export type ChangeView = ChangeRequest & { status: ChangeStatus };
@@ -47,6 +47,8 @@ export interface RunDetail extends RunListItem {
   commitPlan?: CommitPlan;
   /** Change requests sent while the run was in progress. */
   changes?: ChangeView[];
+  /** Status reports written every few minutes (FACTORY_REPORT_EVERY_MIN) and at the end, oldest first. */
+  reports?: StatusReport[];
   /** The run's state allows these actions now. */
   actions: {
     /** Running and still taking change requests (until final checks and commit preparation). */

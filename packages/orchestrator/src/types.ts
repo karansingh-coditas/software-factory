@@ -16,12 +16,14 @@ export type RunEvent =
   | { type: "warn"; message: string }
   | { type: "agent"; event: AgentEvent }
   | { type: "rate_limited"; role: string; waitMs: number; attempt: number }
-  | { type: "check"; label: string; result: { id?: string; kind: string; command: string; ok: boolean; durationMs: number } }
+  | { type: "check"; label: string; result: { id?: string; kind: string; command: string; ok: boolean; durationMs: number; tests?: import("@factory/validation").TestCounts } }
   | { type: "finding"; round: number; finding: ReviewFinding }
   /**
    * A mid-run change request moved: received, steered into / interrupting a running agent, delivered
    * (an agent took it into account), applied (brief and remaining plan updated), or rejected.
    */
+  /** A periodic status report (see report.ts). */
+  | { type: "report"; report: import("./report.ts").StatusReport }
   | { type: "change"; change: import("./changes.ts").ChangeRequest; action: "received" | "steering" | "interrupting" | "delivered" | "applied" | "rejected"; detail?: string };
 
 export type RunStatus =
@@ -117,6 +119,8 @@ export interface RunUsage {
   agentCalls: number;
   inputTokens: number;
   outputTokens: number;
+  /** USD so far (see AgentUsage.costUsd); absent in runs from before cost tracking. */
+  costUsd?: number;
   byRole?: Record<string, RoleUsage>;
 }
 
@@ -172,6 +176,8 @@ export interface RunOptions {
   containerEngine?: "docker" | "podman" | null;
   onEvent?: (e: RunEvent) => void;
   signal?: AbortSignal;
+  /** Milliseconds between status reports (default: FACTORY_REPORT_EVERY_MIN; 0 = final report only). */
+  reportEveryMs?: number;
   /** Where mid-run change requests arrive (the server keeps one per active run). */
   changes?: import("./changes.ts").ChangeInbox;
 }

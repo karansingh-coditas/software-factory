@@ -12,6 +12,18 @@ npm run factory -- serve             # → http://127.0.0.1:4317
 
 - **Start runs** from a form (repository URL or local path + what should change).
 - **Watch them live**: stage timeline, activity log (optionally every agent tool call), brief and assumptions, plan and per-unit results, review findings, and the diff.
+- **Status reports**: every few minutes (`FACTORY_REPORT_EVERY_MIN`, default 3; `0` = only at the end) and when the run ends, the factory writes a short report. Open it from the **📋 Status** tab at the top right of the run's tabs (above the logs); the CLI prints it inline.
+
+  ```
+  # status · team agent-grid · 14:45
+  task: 3 of 7 · cleaning costs
+  station: test
+  tests: 14 of 16 passing
+  commits: 23 so far
+  cost: $0.84 so far
+  stuck on: nothing
+  ```
+  The team is `FACTORY_TEAM` (default: the repository name). Cost needs `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT` (USD per million tokens) unless the provider reports it. Test counts are read from the runner's summary (node:test, Jest, Vitest, Mocha, pytest, cargo, Maven/Gradle, dotnet, go test -v). "commits" counts units of work kept so far; each becomes one commit on approval.
 - **Change the request while it runs** (like typing to a coding agent mid-task, or pressing Esc first):
   - *Send change*: the running agent gets your message after its current step.
   - *Interrupt & apply now*: stops the current step and restarts it with your change. Edits already made are kept, and the restarted agent is told to check them.
@@ -43,7 +55,7 @@ npm run factory -- push <run>                             # type the branch name
 npm run factory -- runs                                   # list runs and their status
 ```
 
-- **Commit plan from snapshots** — one commit per work unit; review corrections are folded into the unit that owns the file; corrections to files no unit touched get a final commit; tiny units merge; a trivial or routine task is one commit.
+- **Commit plan from snapshots** — every unit of work is its own commit, in every tier: the scaffold, each work unit, and each review-correction round (R1, R2, …). Nothing is merged automatically; you can still merge adjacent commits before approving. Commits are created only when you approve.
 - **Exact composition** — each commit's tree is built from snapshot blobs with a private index (no patch replay). The last commit's tree must equal the reviewed tree, or nothing is committed.
 - **Commit Composer agent** writes messages in the repository's style (Conventional Commits detected from history), with a deterministic fallback. Accepted review findings are recorded in the last commit's body.
 - **Editable plan** — change subjects/bodies, merge adjacent commits. Reordering is refused (later units may depend on earlier ones).

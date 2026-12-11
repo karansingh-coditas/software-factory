@@ -27,6 +27,19 @@ export interface LlmConfig {
   compat: Record<string, string | boolean | number>;
   /** Pi agent-level retry for transient failures (exponential backoff). */
   retry: { maxRetries: number; baseDelayMs: number };
+  /**
+   * USD per million tokens (LLM_PRICE_INPUT, _OUTPUT, _CACHE_READ, _CACHE_WRITE), used for run cost.
+   * `set` is false when no price was configured (cost is then unknown unless the provider reports it).
+   */
+  prices: { input: number; output: number; cacheRead: number; cacheWrite: number; set: boolean };
+}
+
+/** Periodic run status reports. */
+export interface ReportsConfig {
+  /** Minutes between reports while a run works (FACTORY_REPORT_EVERY_MIN, default 3; 0 = only the final one). */
+  everyMinutes: number;
+  /** Team name in the report header (FACTORY_TEAM); the repository name when unset. */
+  team?: string;
 }
 
 export interface SecurityConfig {
@@ -54,6 +67,7 @@ export interface SecurityConfig {
 export interface FactoryConfig {
   llm: LlmConfig;
   security: SecurityConfig;
+  reports: ReportsConfig;
   /** Non-fatal configuration concerns, shown to the user. */
   warnings: string[];
   /** Root directory for factory state (generated Pi agent dir, runs, caches). */
@@ -204,6 +218,29 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
   }
 
   const retry = { maxRetries: int("LLM_RETRY_MAX", 3, 0), baseDelayMs: int("LLM_RETRY_BASE_DELAY_MS", 2000) };
+  /** A non-negative decimal setting. */
+  const amount = (k: string, def: number) => {
+    const raw = env[k]?.trim();
+    if (!raw) return def;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) {
+      problems.push(`${k} must be a number >= 0 (got "${raw}")`);
+      return def;
+    }
+    return n;
+  };
+  const priceKeys = ["LLM_PRICE_INPUT", "LLM_PRICE_OUTPUT", "LLM_PRICE_CACHE_READ", "LLM_PRICE_CACHE_WRITE"];
+  const prices = {
+    input: amount("LLM_PRICE_INPUT", 0),
+    output: amount("LLM_PRICE_OUTPUT", 0),
+    cacheRead: amount("LLM_PRICE_CACHE_READ", 0),
+    cacheWrite: amount("LLM_PRICE_CACHE_WRITE", 0),
+    set: priceKeys.some((k) => !!env[k]?.trim()),
+  };
+  const reports: ReportsConfig = {
+    everyMinutes: amount("FACTORY_REPORT_EVERY_MIN", 3),
+    ...(env.FACTORY_TEAM?.trim() ? { team: env.FACTORY_TEAM.trim() } : {}),
+  };
   const security = loadSecurity(env, problems);
 
   if (problems.length) throw new ConfigError(problems);
@@ -227,9 +264,10 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
   return {
     llm: {
       provider, api, baseUrl: baseUrl.replace(/\/+$/, ""), apiKey, modelId, contextWindow, maxTokens,
-      reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, toolBudgets, compat, retry,
+      reasoning: reasoningRaw === "true", temperature, constrainedSampling: cs, roleModelIds, toolBudgets, compat, retry, prices,
     },
     security,
+    reports,
     warnings,
     homeDir: env.FACTORY_HOME?.trim() || `${cwd}/.factory`,
     ...(env.FACTORY_SECRET_KEY?.trim() ? { secretKey: env.FACTORY_SECRET_KEY.trim() } : {}),

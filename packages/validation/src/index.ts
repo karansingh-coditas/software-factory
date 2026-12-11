@@ -17,6 +17,8 @@ import type { Phase, Sandbox } from "./sandbox.ts";
 
 export { scrubbedEnv } from "./env.ts";
 export * from "./sandbox.ts";
+export * from "./testcounts.ts";
+import { parseTestCounts, type TestCounts } from "./testcounts.ts";
 
 /** A command to run: discovered checks carry an id and a working directory; ad-hoc ones need not. */
 export type RunnableCommand = Pick<DiscoveredCommand, "kind" | "command" | "source"> & Partial<Pick<DiscoveredCommand, "id" | "cwd" | "env" | "stack">>;
@@ -32,6 +34,8 @@ export interface CommandResult {
   /** Last part of combined output, redacted. */
   outputTail: string;
   logPath?: string;
+  /** Test counts parsed from the runner's summary (test checks only; absent when not recognised). */
+  tests?: TestCounts;
 }
 
 export const passed = (r: CommandResult) => r.exitCode === 0 && !r.timedOut;
@@ -95,6 +99,7 @@ export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<Comm
     const finish = (exitCode: number | null) => {
       clearTimeout(timer);
       log?.end();
+      const tests = cmd.kind === "test" ? parseTestCounts(tail) : undefined;
       resolve({
         id: cmd.id ?? cmd.kind,
         kind: cmd.kind,
@@ -104,6 +109,7 @@ export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<Comm
         durationMs: Date.now() - started,
         outputTail: redact(tail.slice(-tailMax), opts.knownSecrets ?? []),
         ...(opts.logPath ? { logPath: opts.logPath } : {}),
+        ...(tests ? { tests } : {}),
       });
     };
     child.on("error", (e) => {

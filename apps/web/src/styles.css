@@ -140,6 +140,10 @@ button.step:not(:disabled):hover { border-color: currentColor; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: -4px 0 12px; }
 .tab { border: 0; background: transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 550; border-bottom: 2px solid transparent; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tabs .grow { flex: 1; }
+.status-tab { display: inline-flex; align-items: center; gap: 6px; }
+.status-report { font-family: var(--mono); font-size: 13px; line-height: 1.55; margin: 0; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+.status-report.older { margin-top: 8px; border-left-color: var(--border); color: var(--muted); }
 
 .log { font-family: var(--mono); font-size: 12px; max-height: 460px; overflow: auto; background: var(--panel-2); border-radius: 8px; padding: 10px; }
 .log div { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }

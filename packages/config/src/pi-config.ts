@@ -47,7 +47,7 @@ export function buildModelsJson(llm: LlmConfig): PiModelsJson {
     input: ["text"],
     contextWindow: llm.contextWindow,
     maxTokens: llm.maxTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: { input: llm.prices.input, output: llm.prices.output, cacheRead: llm.prices.cacheRead, cacheWrite: llm.prices.cacheWrite },
     ...(llm.temperature !== undefined ? { samplingParams: { temperature: llm.temperature } } : {}),
   }));
   return {

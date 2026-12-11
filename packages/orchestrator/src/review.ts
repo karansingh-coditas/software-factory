@@ -18,7 +18,7 @@ import { renderConventions } from "@factory/repo-intel";
 import { compareToBaseline, passed, type CheckRun, type ValidationVerdict } from "@factory/validation";
 import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { currentDiff } from "./units.ts";
-import { contextBudgetChars, type ReviewSummary } from "./types.ts";
+import { contextBudgetChars, type ReviewSummary, type UnitOutcome } from "./types.ts";
 
 export function reviewPasses(tier: Tier): ReviewPass[] {
   if (isSingleUnitTier(tier)) return ["combined"];
@@ -36,11 +36,13 @@ export interface ReviewOutcome {
   lastRun?: CheckRun;
   /** Stopped early: a change request arrived, so this review targets work that is about to change. */
   superseded?: boolean;
+  /** Each kept correction round as a unit of work (its own commit), in order. */
+  corrections: UnitOutcome[];
 }
 
 export async function reviewAndCorrect(
   ctx: RunContext,
-  args: { brief: TaskBrief; plan: Plan; tier: Tier; head: string; newFiles: string[]; /** Diff base (default: the run's base); a milestone reviews only its own changes. */ base?: string; /** Artifact name prefix, e.g. "M2_". */ label?: string },
+  args: { brief: TaskBrief; plan: Plan; tier: Tier; head: string; newFiles: string[]; /** Diff base (default: the run's base); a milestone reviews only its own changes. */ base?: string; /** Artifact name prefix, e.g. "M2_". */ label?: string; /** Prefix of correction unit ids, e.g. "M2-". */ idPrefix?: string },
 ): Promise<ReviewOutcome> {
   const { ws, baseline, checks = [] } = ctx;
   if (!baseline || !ctx.baseSha || !ctx.rk) throw new Error("review called before analysis");
@@ -58,6 +60,7 @@ export async function reviewAndCorrect(
   let lastRun: CheckRun | undefined;
   let round = 0;
   let superseded = false;
+  const corrections: UnitOutcome[] = [];
   // A change request not yet in the plan makes this review stale: stop, so the caller folds it in and
   // reviews the changed work instead (never correct toward requirements the user just changed).
   const stale = () => {
@@ -117,7 +120,14 @@ export async function reviewAndCorrect(
       break;
     }
     await ctx.cleanTooling();
-    const snap = await snapshotWorkspace(ws, ctx.runId, `R${round + 1}`, head, ctx.identity);
+    // Each correction round is a unit of work of its own (R1, R2, ... numbered across the run).
+    const id = `${args.idPrefix ?? ""}R${++ctx.correctionRounds}`;
+    const snap = await snapshotWorkspace(ws, ctx.runId, id, head, ctx.identity);
+    const changed = await changedBetween(ws, head, snap.commit);
+    if (changed.length) {
+      corrections.push({ unitId: id, title: `Address review findings (round ${round + 1})`, status: "done", attempts: 1, snapshot: snap.ref, files: changed, outOfScope: [], ...(fix.ok ? { result: fix.value } : {}) });
+      ctx.unitsCommitted++;
+    }
     head = snap.commit;
     ctx.emit({ type: "stage", stage: "correct", status: "done", detail: fix.ok ? fix.value.summary.slice(0, 160) : "applied" });
     // Re-review: concerns that raised issues, plus requirements (fixes can regress coverage).
@@ -130,5 +140,6 @@ export async function reviewAndCorrect(
     ...(verdict ? { verdict } : {}),
     ...(lastRun ? { lastRun } : {}),
     ...(superseded ? { superseded } : {}),
+    corrections,
   };
 }

@@ -251,7 +251,7 @@ function failTrial(out: Exclude<AgentOutcome<unknown>, { ok: true }>): ProbeTria
 }
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-const ZERO_USAGE: AgentUsage = { inputTokens: 0, outputTokens: 0, toolCalls: 0, durationMs: 0, invalidSubmissions: 0, reasks: 0 };
+const ZERO_USAGE: AgentUsage = { inputTokens: 0, outputTokens: 0, toolCalls: 0, durationMs: 0, invalidSubmissions: 0, reasks: 0, costUsd: 0 };
 
 export async function qualifyModel(rt: FactoryPiRuntime, opts: QualifyOptions): Promise<ModelProfile> {
   const log = opts.onProgress ?? (() => {});

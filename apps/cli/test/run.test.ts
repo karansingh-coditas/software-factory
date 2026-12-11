@@ -221,10 +221,10 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     // Snapshots are chained private refs; the branch only gets the final commit.
     const u1 = (await git(r.workspaceDir, ["rev-parse", `refs/factory/${r.runId}/U1`])).stdout.trim();
     expect((await git(r.workspaceDir, ["rev-parse", `refs/factory/${r.runId}/U2^`])).stdout.trim()).toBe(u1);
-    expect((await git(r.workspaceDir, ["rev-parse", `${r.branch}^`])).stdout.trim()).toBe(s.mainBefore);
-    // Both units change one line each: tiny groups merge, so the plan has a single commit covering U1+U2.
-    expect(r.commitPlan?.commits.map((c) => c.unitIds)).toEqual([["U1", "U2"]]);
-    expect(r.commitShas).toHaveLength(1);
+    // Every unit of work is its own commit, however small (one line each here): U1, then U2 on top.
+    expect(r.commitPlan?.commits.map((c) => c.unitIds)).toEqual([["U1"], ["U2"]]);
+    expect(r.commitShas).toHaveLength(2);
+    expect((await git(r.workspaceDir, ["rev-parse", `${r.branch}~2`])).stdout.trim()).toBe(s.mainBefore);
     // Moderate tasks review requirements, correctness and tests.
     const passes = harness.mock!.requests.map((q) => parse(q)).filter((c) => c.role === "reviewer").map((c) => c.pass);
     expect(new Set(passes)).toEqual(new Set(["requirements", "correctness", "tests"]));

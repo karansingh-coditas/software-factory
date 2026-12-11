@@ -44,7 +44,7 @@ const PLAN = {
   ],
 };
 
-/** A run that ends awaiting approval with three planned commits: U1 (+ folded correction), U2, REVIEW. */
+/** A run that ends awaiting approval with three planned commits: U1, U2, and the review-correction round R1. */
 async function preparedRun(): Promise<{ r: RunResult; source: string; mainBefore: string }> {
   let reviews = 0;
   const s = await setup((c: Conversation) => {
@@ -90,11 +90,11 @@ describe("P4: commit plan, approval, guarded push", { timeout: 180_000 }, () => 
     const ws = r.workspaceDir;
     expect((await git(ws, ["rev-parse", r.branch!])).stdout.trim()).toBe(mainBefore); // nothing committed yet
 
-    // ── Plan: correction folded into U1's commit; the correction-only file gets a REVIEW commit ──
+    // ── Plan: one commit per unit of work; the review-correction round is its own commit ──
     const state = loadRunState(r.runDir);
     let plan = loadCommitPlan(state);
-    expect(plan.commits.map((c) => c.unitIds)).toEqual([["U1"], ["U2"], ["REVIEW"]]);
-    expect(plan.commits.map((c) => c.files)).toEqual([["src/util/format.js"], ["src/util/text.js"], ["docs/HELPERS.md"]]);
+    expect(plan.commits.map((c) => c.unitIds)).toEqual([["U1"], ["U2"], ["R1"]]);
+    expect(plan.commits.map((c) => [...c.files].sort())).toEqual([["src/util/format.js"], ["src/util/text.js"], ["docs/HELPERS.md", "src/util/format.js"]]);
     expect(plan.commits.map((c) => c.subject)).toEqual(["feat: change c1", "feat: change c2", "feat: change c3"]);
 
     // ── User edits a message, then approves ──
@@ -107,8 +107,9 @@ describe("P4: commit plan, approval, guarded push", { timeout: 180_000 }, () => 
 
     const subjects = (await git(ws, ["log", "--reverse", "--format=%s", `${mainBefore}..${r.branch}`])).stdout.trim().split("\n");
     expect(subjects).toEqual(["feat(util): add pct and pad helpers", "feat: change c2", "feat: change c3"]);
-    // C1 already has the corrected pad() (correction folded) but not U2's file; C2 adds text.js; C3 the doc.
-    expect(await fileAt(ws, shas[0]!, "src/util/format.js")).toContain("const sign = n < 0");
+    // C1 is U1 as implemented (no correction yet) without U2's file; C2 adds text.js; C3 is the correction round.
+    expect(await fileAt(ws, shas[0]!, "src/util/format.js")).toBe(FORMAT_JS);
+    expect(await fileAt(ws, shas[2]!, "src/util/format.js")).toContain("const sign = n < 0");
     expect(await fileAt(ws, shas[0]!, "src/util/text.js")).toBeNull();
     expect(await fileAt(ws, shas[1]!, "src/util/text.js")).toBe(TEXT_JS);
     expect(await fileAt(ws, shas[1]!, "docs/HELPERS.md")).toBeNull();
@@ -169,17 +170,17 @@ describe("P4: commit plan, approval, guarded push", { timeout: 180_000 }, () => 
     const { r } = await preparedRun();
     const state = loadRunState(r.runDir);
     const plan = loadCommitPlan(state);
-    expect(validateCommitPlan(plan, state, true)).toEqual([]);
+    expect(validateCommitPlan(plan, state, false)).toEqual([]);
 
     const merged = mergeIntoNext(plan, "C1");
-    expect(merged.commits.map((c) => `${c.id}:${c.unitIds.join("+")}`)).toEqual(["C1:U1+U2", "C2:REVIEW"]);
-    expect(validateCommitPlan(merged, state, true)).toEqual([]);
+    expect(merged.commits.map((c) => `${c.id}:${c.unitIds.join("+")}`)).toEqual(["C1:U1+U2", "C2:R1"]);
+    expect(validateCommitPlan(merged, state, false)).toEqual([]);
     expect(() => mergeIntoNext(plan, "C3")).toThrow(/last commit/);
 
     const reordered = { ...plan, commits: [plan.commits[1]!, plan.commits[0]!, plan.commits[2]!] };
-    expect(validateCommitPlan(reordered, state, true).join(" ")).toMatch(/exactly once and in order/);
-    expect(validateCommitPlan({ ...plan, finalTreeSha: "0".repeat(40) }, state, true).join(" ")).toMatch(/must equal the reviewed tree/);
-    expect(validateCommitPlan({ ...plan, commits: plan.commits.map((c) => ({ ...c, subject: "" })) }, state, true).join(" ")).toMatch(/subject is empty/);
+    expect(validateCommitPlan(reordered, state, false).join(" ")).toMatch(/exactly once and in order/);
+    expect(validateCommitPlan({ ...plan, finalTreeSha: "0".repeat(40) }, state, false).join(" ")).toMatch(/must equal the reviewed tree/);
+    expect(validateCommitPlan({ ...plan, commits: plan.commits.map((c) => ({ ...c, subject: "" })) }, state, false).join(" ")).toMatch(/subject is empty/);
 
     // A merged plan composes into fewer commits with the same final tree.
     saveCommitPlan(state, merged);

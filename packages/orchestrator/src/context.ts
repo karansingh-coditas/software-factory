@@ -40,6 +40,14 @@ export interface RunContext {
   currentStage: Stage;
   emit(e: RunEvent): void;
   save(name: string, data: unknown): void;
+  /** Review-correction rounds kept so far (numbers correction units R1, R2, ... across the run). */
+  correctionRounds: number;
+  /** Units of work snapshotted so far: each becomes one commit (status reports count them). */
+  unitsCommitted: number;
+  /** Live position in the work, for status reports. */
+  progress: { done: number; total: number; current?: { id: string; title: string } };
+  /** Observe every event the run emits (status reports). Returns an unsubscribe function. */
+  onEvent(l: (e: RunEvent) => void): () => void;
   /** Mid-run change requests (always present; stays empty unless the caller passed an inbox). */
   changes: ChangeInbox;
   /** The current task brief (set by triage; replaced when a mid-run change is folded in). */
@@ -161,7 +169,7 @@ export function runOnBase(ctx: RunContext, cmd: DiscoveredCommand): Promise<Comm
   const safe = cmd.id.replace(/[^\w.-]+/g, "_");
   const once = async (label: string) => {
     const r = await runCommand(cmd, { cwd: ctx.ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `${label}-${safe}.log`), knownSecrets: ctx.opts.rt.knownSecrets, ...ctx.exec });
-    ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
+    ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs, ...(r.tests ? { tests: r.tests } : {}) } });
     return r;
   };
   if (ctx.workspaceBroken) return Promise.reject(ctx.workspaceBroken);
@@ -207,10 +215,12 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     ctx.emit({ type: "info", message: `installs/checks modify ${paths.length} file(s) on their own (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); they are kept out of the change` });
   };
 
+  const observers = new Set<(e: RunEvent) => void>();
   const account = (role: string, out: AgentOutcome<unknown>) => {
     ctx.usage.agentCalls++;
     ctx.usage.inputTokens += out.usage.inputTokens;
     ctx.usage.outputTokens += out.usage.outputTokens;
+    ctx.usage.costUsd = (ctx.usage.costUsd ?? 0) + (out.usage.costUsd ?? 0);
     const llm = opts.rt.config.llm;
     const r = (ctx.usage.byRole![role] ??= {
       model: llm.roleModelIds[role.toLowerCase()] ?? llm.modelId,
@@ -236,14 +246,26 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     identity: args.identity,
     checkTimeoutMs: opts.checkTimeoutMs ?? 10 * 60_000,
     exec: { toolDir: join(runDir, "tools") },
-    usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, byRole: {} },
+    usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byRole: {} },
     currentStage: "prepare",
     changes: opts.changes ?? new ChangeInbox(),
+    correctionRounds: 0,
+    unitsCommitted: 0,
+    progress: { done: 0, total: 0 },
+    onEvent(l) {
+      observers.add(l);
+      return () => observers.delete(l);
+    },
     emit(e) {
       // Cancellation is honoured at every stage boundary (agents also receive the abort signal).
       if (e.type === "stage" && e.status === "start" && opts.signal?.aborted) throw new RunCancelled();
       if (e.type === "stage" && e.status === "start") ctx.currentStage = e.stage;
       appendFileSync(join(runDir, "events.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...e }) + "\n");
+      for (const l of [...observers]) {
+        try {
+          l(e);
+        } catch { /* an observer never breaks the run */ }
+      }
       opts.onEvent?.(e);
     },
     save(name, data) {
@@ -353,7 +375,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       }
       const runAll = () => runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
       const run = await (checkOpts?.detectTooling === false ? runAll() : ctx.withToolingDetection(runAll));
-      for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
+      for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs, ...(r.tests ? { tests: r.tests } : {}) } });
       return run;
     },
     async validate(label, checkOpts) {
@@ -374,7 +396,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         const retryLabel = `${label}-retry`;
         const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
         const retry = await ctx.withToolingDetection(() => runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec }));
-        ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs } });
+        ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs, ...(retry.tests ? { tests: retry.tests } : {}) } });
         if (passed(retry)) {
           flaky.push(cmd.id);
           ctx.flakyChecks.add(cmd.id);

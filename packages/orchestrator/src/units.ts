@@ -104,7 +104,13 @@ export async function executeUnits(
       }
     }
     const unit = queue.shift();
-    if (!unit) break;
+    if (!unit) {
+      delete ctx.progress.current;
+      break;
+    }
+    // Status reports: "task: 3 of 7 · <title>" (the total grows when a change or a milestone adds units).
+    ctx.progress.total = ctx.progress.done + queue.length + 1;
+    ctx.progress.current = { id: unit.id, title: unit.title };
     const label = `${unit.id} ${unit.title}`;
     const priorFiles = outcomes.flatMap((o) => o.files.map((f) => f.path));
     const query = `${unit.title}\n${unit.intent}\n${unit.acceptanceCriteria.map((c) => c.text).join("\n")}\n${brief.summary}`;
@@ -194,6 +200,8 @@ export async function executeUnits(
     outcomes.push({ unitId: unit.id, title: unit.title, status, attempts, snapshot: snap.ref, files, outOfScope, ...(unitResult ? { result: unitResult } : {}) });
     done.push({ unit, summary: unitResult?.summary ?? "(no summary)" });
     head = snap.commit;
+    ctx.progress.done++;
+    if (status === "done") ctx.unitsCommitted++;
   }
   return { ok: true, outcomes, head, plan, brief, ...(verdict ? { verdict } : {}), ...(lastRun ? { lastRun } : {}) };
 }

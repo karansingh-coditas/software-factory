@@ -135,18 +135,15 @@ Later milestones (NOT now): ${args.milestones.milestones.slice(i + 1).map((x) =>
 
     // Each milestone is reviewed on its own changes, with all four concerns (complex tier).
     if (ctx.opts.review !== "off") {
-      const rev = await reviewAndCorrect(ctx, { brief: mBrief, plan: mPlan, tier: "complex", head, newFiles: mPlan.units.flatMap((u) => u.newFiles), base: milestoneBase, label: `${m.id}_` });
+      const rev = await reviewAndCorrect(ctx, { brief: mBrief, plan: mPlan, tier: "complex", head, newFiles: mPlan.units.flatMap((u) => u.newFiles), base: milestoneBase, label: `${m.id}_`, idPrefix: `${m.id}-` });
       review.rounds += rev.summary.rounds;
       review.resolved += rev.summary.resolved;
       review.remaining.push(...rev.summary.remaining);
       review.notes.push(...rev.summary.notes);
       if (rev.verdict) last.verdict = rev.verdict;
-      if (rev.head !== head) {
-        // Review corrections become their own unit so the commit plan can attribute them to the milestone.
-        const fix: UnitOutcome = { unitId: `${m.id}-fix`, title: `${m.title}: review corrections`, status: "done", attempts: 1, snapshot: rev.head, files: await changedBetween(ctx.ws, head, rev.head), outOfScope: [] };
-        outcomes.push(fix);
-        head = rev.head;
-      }
+      // Each review-correction round is its own unit of work (M1-R1, ...), so it gets its own commit.
+      outcomes.push(...rev.corrections.map((c) => ({ ...c, title: `${m.title}: ${c.title.charAt(0).toLowerCase()}${c.title.slice(1)}` })));
+      head = rev.head;
       if (rev.summary.remaining.some((f) => f.severity === "blocking")) {
         ctx.emit({ type: "warn", message: `milestone ${m.id} still has blocking review findings; stopping before the next milestone` });
         break;

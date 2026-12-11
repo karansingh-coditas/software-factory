@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, streamRun, type RunDetail, type StreamEvent } from "./api.ts";
 import { ActivityLog, DiffView, StatusPill, Timeline, stageLabel } from "./components.tsx";
 
@@ -34,7 +34,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       (e) => {
         setEvents((prev) => [...prev, e]);
         // Stage completions (and change requests moving) change what the detail view shows; refresh at most once a second.
-        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end" || e.type === "change") {
+        if ((e.type === "stage" && e.status !== "start") || e.type === "run_end" || e.type === "change" || e.type === "report") {
           window.clearTimeout(refreshTimer.current);
           refreshTimer.current = window.setTimeout(() => {
             void refresh();
@@ -499,12 +499,22 @@ function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; e
     ["review", `Review${detail.findings?.length ? ` (${detail.findings.length})` : ""}`],
     ["changes", "Changes"],
   ] as const;
+  const reports = useReports(detail, events);
+  const latest = reports.at(-1);
   return (
     <div className="card">
       <div className="tabs">
         {tabs.map(([id, label]) => (
           <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>{label}</button>
         ))}
+        <span className="grow" />
+        <button
+          className={`tab status-tab ${tab === "status" ? "active" : ""}`}
+          onClick={() => setTab("status")}
+          title={latest ? `Latest status report: ${timeOf(latest.at)}` : "Status reports appear every few minutes while the run works"}
+        >
+          📋 Status{latest ? <span className="pill">{timeOf(latest.at)}</span> : null}
+        </button>
       </div>
       {tab === "activity" ? (
         <>
@@ -525,9 +535,45 @@ function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; e
           <ActivityLog events={events} showTools={tools} phase={phase} runId={detail.runId} />
         </>
       ) : null}
+      {tab === "status" ? <StatusTab reports={reports} running={detail.running} /> : null}
       {tab === "plan" ? <PlanTab detail={detail} /> : null}
       {tab === "review" ? <ReviewTab detail={detail} /> : null}
       {tab === "changes" ? (diff === undefined ? <div className="muted">Loading…</div> : <DiffView text={diff} />) : null}
+    </div>
+  );
+}
+
+type Report = NonNullable<RunDetail["reports"]>[number];
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** Reports from the run's saved file plus any that arrived live on the event stream, oldest first. */
+function useReports(detail: RunDetail, events: StreamEvent[]): Report[] {
+  return useMemo(() => {
+    const byTime = new Map<string, Report>();
+    for (const r of detail.reports ?? []) byTime.set(r.at, r);
+    for (const e of events) if (e.type === "report" && e.report) byTime.set((e.report as Report).at, e.report as Report);
+    return [...byTime.values()].sort((a, b) => a.at.localeCompare(b.at));
+  }, [detail.reports, events]);
+}
+
+function StatusTab({ reports, running }: { reports: Report[]; running: boolean }) {
+  if (!reports.length) {
+    return <div className="muted">{running ? "The first status report arrives a few minutes into the run (FACTORY_REPORT_EVERY_MIN)." : "This run has no status reports."}</div>;
+  }
+  const [latest, ...older] = [...reports].reverse();
+  return (
+    <div>
+      <div className="row hint" style={{ marginBottom: 8 }}>
+        <span className="grow">{latest!.final ? "Final report" : "Latest report"} · {new Date(latest!.at).toLocaleString()}</span>
+        <button className="btn" onClick={() => void navigator.clipboard?.writeText(latest!.text)}>Copy</button>
+      </div>
+      <pre className="status-report">{latest!.text}</pre>
+      {older.length ? (
+        <details style={{ marginTop: 12 }}>
+          <summary className="hint">Earlier reports ({older.length})</summary>
+          {older.map((r) => <pre key={r.at} className="status-report older">{r.text}</pre>)}
+        </details>
+      ) : null}
     </div>
   );
 }

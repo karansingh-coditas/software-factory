@@ -171,6 +171,10 @@ function describe(e: StreamEvent, detailed: boolean): Line | undefined {
       }
       return undefined;
     }
+    case "report": {
+      const r = e.report as { text: string; final?: boolean };
+      return { cls: "change", text: `  📋 ${r.final ? "final status report" : "status report"} (see the Status tab): ${r.text.split("\n").slice(1, 3).join(" · ")}` };
+    }
     case "change": {
       const c = e.change as { id: string; text: string; mode: string };
       const icon: Record<string, string> = { received: "✉", steering: "↪", interrupting: "⏸", delivered: "✓", applied: "✓", rejected: "✕" };

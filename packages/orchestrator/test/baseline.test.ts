@@ -181,6 +181,8 @@ describe("a baseline check that cannot restore the change", () => {
       checks: [check],
       baseSha: (await git(dir, ["rev-parse", "HEAD"])).stdout.trim(),
       flakyChecks: new Set<string>(),
+      progress: { done: 0, total: 0 },
+      unitsCommitted: 0,
       emit: () => {},
       save: () => {},
       lessonsFor: () => "",

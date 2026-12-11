@@ -3,6 +3,7 @@
  * command discovery. No LLM involved. Symbol index, repo map and module cards arrive in P2.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 
@@ -226,9 +227,20 @@ function pythonProject(c: Ctx, allowLooseFiles: boolean): string | undefined {
     ...(mypy ? ["mypy"] : []),
   ];
   if (installs.length) {
+    // The venv persists between runs (per-project env dir), and pip never removes a package dropped from
+    // the requirements. A stamp named after the hash of the requirement inputs marks a venv built from
+    // exactly these inputs; any change (or no stamp) rebuilds it from scratch. pip install still runs
+    // every time so an editable install points at this run's workspace.
+    const hash = createHash("sha1");
+    for (const f of ["pyproject.toml", "setup.py", "setup.cfg", ...reqFiles]) hash.update(`${f}\0${readText(join(abs, f))}\0`);
+    hash.update(installs.join(" "));
+    const stamp = (c.platform === "win32" ? join : (...p: string[]) => p.join("/"))(venv, `.factory-reqs-${hash.digest("hex").slice(0, 12)}`);
+    const pip = `${q(vpy)} -m pip install -q ${installs.join(" ")}`;
     c.add({
       kind: "install",
-      command: `${sysPy} -m venv ${q(venv)} && ${q(vpy)} -m pip install -q ${installs.join(" ")}`,
+      command: c.platform === "win32"
+        ? `(if not exist ${q(stamp)} (rmdir /s /q ${q(venv)} 2>nul & ${sysPy} -m venv ${q(venv)})) && ${pip} && type nul > ${q(stamp)}`
+        : `{ [ -f ${q(stamp)} ] || { rm -rf ${q(venv)} && ${sysPy} -m venv ${q(venv)}; }; } && ${pip} && touch ${q(stamp)}`,
       source: where,
       env: { PIP_DISABLE_PIP_VERSION_CHECK: "1" },
     });

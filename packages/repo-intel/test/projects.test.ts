@@ -57,8 +57,27 @@ describe("project discovery", () => {
     const install = p.commands.find((c) => c.id === "install")!;
     expect(install.command).toMatch(/-m venv ".*venv-root"/);
     expect(install.command).toContain("pip install -q -e . -r requirements-dev.txt pytest ruff");
-    expect(install.command.startsWith(`${process.platform === "win32" ? "python" : "python3"} -m venv "${join(toolDir, "venv-root")}"`)).toBe(true);
+    expect(install.command).toContain(`${process.platform === "win32" ? "python" : "python3"} -m venv "${join(toolDir, "venv-root")}"`);
     expect(p.commands.find((c) => c.id === "test")!.command).toMatch(/venv-root.*python(\.exe)?" -m pytest -q$/);
+  });
+
+  it("recreates a non-uv venv only when its requirements change (stamp in the venv dir)", () => {
+    const files = { "pyproject.toml": PYPROJECT, "requirements-dev.txt": "pytest\n", "tests/test_a.py": "def test_a():\n    pass\n" };
+    const install = (ws: string, platform: "win32" | "linux") => analyzeRepo(ws, { toolDir: "/tools", platform, uv: false }).commands.find((c) => c.id === "install")!.command;
+    const linux = install(repo(files), "linux");
+    const stamp = /"\/tools\/venv-root\/\.factory-reqs-([0-9a-f]{12})"/.exec(linux)?.[1];
+    expect(stamp).toBeTruthy();
+    expect(linux).toBe(`{ [ -f "/tools/venv-root/.factory-reqs-${stamp}" ] || { rm -rf "/tools/venv-root" && python3 -m venv "/tools/venv-root"; }; } && "/tools/venv-root/bin/python" -m pip install -q -e . -r requirements-dev.txt pytest ruff && touch "/tools/venv-root/.factory-reqs-${stamp}"`);
+    // Same inputs → same stamp; a changed requirements file → a new stamp, so the venv is rebuilt.
+    expect(install(repo(files), "linux")).toBe(linux);
+    expect(install(repo({ ...files, "requirements-dev.txt": "pytest\nrequests\n" }), "linux")).not.toBe(linux);
+    expect(install(repo({ ...files, "pyproject.toml": PYPROJECT.replace("0.1.0", "0.2.0") }), "linux")).not.toBe(linux);
+    if (process.platform === "win32") {
+      const win = install(repo(files), "win32");
+      const venv = join("/tools", "venv-root");
+      const winStamp = join(venv, `.factory-reqs-${stamp}`);
+      expect(win).toBe(`(if not exist "${winStamp}" (rmdir /s /q "${venv}" 2>nul & python -m venv "${venv}")) && "${join(venv, "Scripts", "python.exe")}" -m pip install -q -e . -r requirements-dev.txt pytest ruff && type nul > "${winStamp}"`);
+    }
   });
 
   it("leaves npm-workspace packages to the root's scripts", () => {

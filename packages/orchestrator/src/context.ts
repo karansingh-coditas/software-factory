@@ -43,8 +43,10 @@ export interface RunContext {
   /**
    * Run checks and emit their results. With `scope: "changed"`, only checks of projects the working
    * tree changes touch (plus root-level checks) run; a final full run catches cross-project breakage.
+   * Files the checks write are detected as tooling output (see withToolingDetection) unless
+   * `detectTooling: false` (the scaffold's own checks, whose output belongs to the new project).
    */
-  check(label: string, opts?: { scope?: "all" | "changed" }): Promise<CheckRun>;
+  check(label: string, opts?: { scope?: "all" | "changed"; detectTooling?: boolean }): Promise<CheckRun>;
   /**
    * check() + baseline comparison. A failing check is re-run once: if it then passes, it is treated as
    * flaky (warned about, not blamed on the change). A check that still fails is then run on the base
@@ -72,8 +74,10 @@ export interface RunContext {
   /** Revert tooling-generated files so they never enter a snapshot, diff or commit. */
   cleanTooling(): Promise<void>;
   /**
-   * Run `fn` (a check) and record every file whose content changed meanwhile as tooling output, then
-   * clean it. Agents never edit files while a check runs, so such a change was written by the check.
+   * Run `fn` (a check) and record every file it wrote that was clean before (unchanged from HEAD, or
+   * absent) as tooling output, then clean it. Agents never edit files while a check runs, so such a
+   * change was written by the check. A file the change already touched that the check rewrites (e.g. a
+   * formatter) is not tooling: it is kept as rewritten, with a warning.
    */
   withToolingDetection<T>(fn: () => Promise<T>): Promise<T>;
   // Filled in as the run progresses.
@@ -232,7 +236,8 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         }
         selected = scoped;
       }
-      const run = await ctx.withToolingDetection(() => runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec }));
+      const runAll = () => runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
+      const run = await (checkOpts?.detectTooling === false ? runAll() : ctx.withToolingDetection(runAll));
       for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs } });
       return run;
     },
@@ -279,7 +284,14 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       const result = await fn();
       const after = await snapshotChanged(ws);
       const known = new Set(ctx.toolingPaths);
-      const added = [...new Set([...before.keys(), ...after.keys()])].filter((p) => !known.has(p) && before.get(p) !== after.get(p));
+      const written = [...new Set([...before.keys(), ...after.keys()])].filter((p) => !known.has(p) && before.get(p) !== after.get(p));
+      // Dirty before the check and not tooling: the change's own file. A check rewriting it (a formatter)
+      // is kept; reverting it to HEAD would throw the change away.
+      const rewritten = written.filter((p) => before.has(p));
+      if (rewritten.length) {
+        ctx.emit({ type: "warn", message: `${rewritten.length} file(s) the change touches were rewritten by a check and kept as rewritten (${rewritten.slice(0, 3).join(", ")}${rewritten.length > 3 ? ", …" : ""})` });
+      }
+      const added = written.filter((p) => !before.has(p));
       if (added.length) {
         ctx.toolingPaths.push(...added);
         reportTooling(added);

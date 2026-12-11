@@ -203,7 +203,8 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     // A new project's scaffold must pass its own checks before any task work: it IS the baseline.
     let scaffoldOutcome: UnitOutcome | undefined;
     if (boot) {
-      const run = await ctx.check("baseline");
+      // Not tooling detection: whatever the scaffold's checks write belongs to the new project (U0).
+      const run = await ctx.check("baseline", { detectTooling: false });
       ctx.baseline = eagerBaseline(run);
       const broken = run.results.filter((r) => !passed(r)).map((r) => r.id);
       if (ctx.checks.length === 0) return fail("bootstrap", `The ${boot.template.id} scaffold has no checks to run; cannot validate the new project.`);

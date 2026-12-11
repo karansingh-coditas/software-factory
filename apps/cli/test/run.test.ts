@@ -418,6 +418,38 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     expect(committed).toEqual(["src/mul.js", "test/flaky.test.js"]);
   });
 
+  it("keeps the change's own files when a check rewrites them (a formatter), instead of reverting them", async () => {
+    const s = await setup((c) => {
+      if (c.role === "triage") return submit({ ...BRIEF, summary: "Add a multiply helper" });
+      if (c.toolResults.length === 0) return { toolCalls: [{ name: "write", args: { path: "src/mul.js", content: "export function mul(a, b) {\n  return a*b;\n}\n" } }] };
+      return unit(["src/mul.js"]);
+    });
+    // The repository's test script also "formats" src/: it spaces out `a*b` (and leaves formatted files alone).
+    const fmt = [
+      'import { readdirSync, readFileSync, writeFileSync } from "node:fs";',
+      'for (const f of readdirSync("src")) {',
+      '  const p = `src/${f}`; const s = readFileSync(p, "utf8"); const t = s.replace(/a\\*b/g, "a * b");',
+      "  if (t !== s) writeFileSync(p, t);",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(join(s.source, "fmt.js"), fmt);
+    const pkgPath = join(s.source, "package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    writeFileSync(pkgPath, JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, test: "node --test && node fmt.js" } }, null, 2));
+    await git(s.source, ["add", "-A"]);
+    await git(s.source, ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "format in test"]);
+    const r = await runTask({ autoCommit: true, source: s.source, task: "Add a multiply helper", rt: s.rt, onEvent: s.onEvent });
+
+    expect(r.status, r.error).toBe("committed");
+    const messages = s.events.filter((e) => e.type === "info" || e.type === "warn").map((e) => (e as { message: string }).message);
+    expect(messages.some((m) => /^1 file\(s\) the change touches were rewritten by a check and kept as rewritten \(src\/mul\.js\)/.test(m))).toBe(true);
+    expect(messages.some((m) => /on their own/.test(m))).toBe(false);
+    expect(r.filesChanged?.map((f) => f.path)).toEqual(["src/mul.js"]);
+    const content = (await git(r.workspaceDir, ["show", `${r.commitSha!}:src/mul.js`])).stdout;
+    expect(content).toContain("return a * b;");
+  });
+
   it("checks the original code only for a check that fails, and does not blame the change for it", async () => {
     const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)));
     // The repository's test suite already fails before any change (unrelated to the task).

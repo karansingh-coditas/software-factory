@@ -39,6 +39,8 @@ export async function chooseSandbox(args: {
   security: SecurityConfig;
   runDir: string;
   runId: string;
+  /** Persistent tool dir for the host sandbox (default: <runDir>/tools). */
+  hostToolDir?: string;
   trusted?: boolean;
   /** Test hook: skip engine detection. */
   engine?: "docker" | "podman" | null;
@@ -59,5 +61,5 @@ export async function chooseSandbox(args: {
     );
   }
   const ws = join(args.runDir, "workspace");
-  return { sandbox: hostSandbox({ isolatedHome: join(args.runDir, "home"), workspace: ws, toolDir: join(args.runDir, "tools") }), trusted: trust.trusted, trustReason: trust.reason };
+  return { sandbox: hostSandbox({ isolatedHome: join(args.runDir, "home"), workspace: ws, toolDir: args.hostToolDir ?? join(args.runDir, "tools") }), trusted: trust.trusted, trustReason: trust.reason };
 }

@@ -29,6 +29,7 @@ import { analyzeRepo, fileSize, isTestFile, renderConventions, type RepoProfile 
 import { checkDiffHygiene, compareToBaseline, passed, runCommand, type CommandResult } from "@factory/validation";
 import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.ts";
 import { audit } from "./audit.ts";
+import { acquireProjectEnv, pruneProjectEnvs } from "./envs.ts";
 import { credentialFor } from "./credentials.ts";
 import { LessonStore } from "./lessons.ts";
 import { learnFromRun } from "./learn.ts";
@@ -49,6 +50,7 @@ export { reviewPasses } from "./review.ts";
 export * from "./state.ts";
 export * from "./archive.ts";
 export * from "./sandboxing.ts";
+export { ENV_MAX_AGE_DAYS, acquireProjectEnv, pruneProjectEnvs, type ProjectEnv } from "./envs.ts";
 export * from "./audit.ts";
 export * from "./credentials.ts";
 export * from "./lessons.ts";
@@ -67,8 +69,14 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
   const runId = opts.runId ?? newRunId();
   const runDir = join(opts.rt.config.homeDir, "runs", runId);
   for (const d of ["artifacts", "logs", "pi-sessions"]) mkdirSync(join(runDir, d), { recursive: true });
+  try { pruneProjectEnvs(opts.rt.config.homeDir); } catch { /* best effort */ }
   const ctx = createRunContext({ opts, runId, runDir, identity: opts.identity ?? DEFAULT_IDENTITY });
-  const result = await runPipeline(ctx);
+  let result: RunResult;
+  try {
+    result = await runPipeline(ctx);
+  } finally {
+    ctx.projectEnv?.release();
+  }
   // ── LEARN ── (after every run that got far enough to measure anything; never changes the outcome)
   if (ctx.lessons && result.status !== "cancelled" && !opts.signal?.aborted) {
     try {
@@ -108,8 +116,9 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     emit({ type: "stage", stage: "prepare", status: "start", detail: opts.source });
     // Decide where the repository's scripts may run BEFORE fetching anything (BLUEPRINT §14.2).
     let choice: SandboxChoice;
+    ctx.projectEnv = acquireProjectEnv(opts.rt.config.homeDir, opts.source, runId, join(runDir, "tools"));
     try {
-      choice = await chooseSandbox({ source: opts.source, security: opts.rt.config.security, runDir, runId, ...(opts.trusted ? { trusted: true } : {}), ...(opts.containerEngine !== undefined ? { engine: opts.containerEngine } : {}) });
+      choice = await chooseSandbox({ hostToolDir: ctx.projectEnv.dir, source: opts.source, security: opts.rt.config.security, runDir, runId, ...(opts.trusted ? { trusted: true } : {}), ...(opts.containerEngine !== undefined ? { engine: opts.containerEngine } : {}) });
     } catch (e) {
       if (e instanceof SandboxRefused) {
         audit(opts.rt.config.homeDir, { action: "run.refused", runId, detail: { source: opts.source, reason: e.message } });
@@ -119,6 +128,12 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     }
     audit(opts.rt.config.homeDir, { ...(opts.actor ? { actor: opts.actor } : {}), action: "run.start", runId, detail: { source: opts.source, sandbox: choice.sandbox.kind, trusted: choice.trusted, trustReason: choice.trustReason, ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}) } });
     ctx.exec.sandbox = choice.sandbox;
+    if (choice.sandbox.kind === "host") {
+      ctx.exec.toolDir = ctx.projectEnv.dir;
+      if (!ctx.projectEnv.shared) emit({ type: "info", message: "another run is using this project's saved environment; this run installs into its own (slower)" });
+    } else {
+      ctx.projectEnv.release();
+    }
     result.sandbox = choice.sandbox.kind;
     emit({ type: choice.sandbox.kind === "container" ? "info" : "warn", message: `repository scripts run in: ${choice.sandbox.describe}; source ${choice.trusted ? "trusted" : "untrusted"} (${choice.trustReason})` });
     const cloneAuth = credentialFor(opts.rt.config, opts.source);

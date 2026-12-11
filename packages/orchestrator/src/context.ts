@@ -1,4 +1,5 @@
 /** Shared, per-run state and helpers passed to every stage. */
+import type { ProjectEnv } from "./envs.ts";
 import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RepoKnowledge } from "@factory/agents";
@@ -30,6 +31,8 @@ export interface RunContext {
   checkTimeoutMs: number;
   /** Where repository scripts run (set in PREPARE) and the host-side tool dir mounted for them. */
   exec: { sandbox?: Sandbox; toolDir: string };
+  /** Persistent per-project tool environment (locked by this run); released when the run ends. */
+  projectEnv?: ProjectEnv;
   usage: RunUsage;
   currentStage: Stage;
   emit(e: RunEvent): void;

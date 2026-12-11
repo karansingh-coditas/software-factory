@@ -305,7 +305,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     if (boot) branch = boot.branch;
     else {
       emit({ type: "stage", stage: "branch", status: "start" });
-      branch = await createWorkingBranch(ws, factoryBranchName(brief.taskType, brief.summary, runId), gitState.defaultBranch);
+      branch = await createWorkingBranch(ws, factoryBranchName(brief.taskType, brief.title || brief.summary), gitState.defaultBranch);
       result.branch = branch;
       emit({ type: "stage", stage: "branch", status: "done", detail: branch });
     }

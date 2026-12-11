@@ -53,6 +53,7 @@ export type HumanQuestion = Static<typeof HumanQuestion>;
 
 export const TaskBrief = Type.Object({
   summary: Type.String({ description: "One sentence describing the task" }),
+  title: Type.Optional(Type.String({ description: "Short heading for the task: 2-5 words, no trailing period (e.g. 'Modulus operator')" })),
   taskType: Type.Union([
     Type.Literal("bugfix"),
     Type.Literal("feature"),

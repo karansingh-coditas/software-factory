@@ -4,7 +4,14 @@ import { ActivityLog, DiffView, StatusPill, Timeline, stageLabel } from "./compo
 
 type Navigate = (runId: string) => void;
 
-const formatTokens = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+/** Short run heading: the brief's title, else the first few words of the request (older runs). */
+function runTitle(d: Pick<RunDetail, "title" | "task">): string {
+  if (d.title) return d.title;
+  const words = d.task.split("\n")[0]!.trim().split(/\s+/);
+  return words.length > 6 ? `${words.slice(0, 6).join(" ")}…` : words.join(" ");
+}
+
+const formatTokens =(n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
 export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runId: string; onNavigate: Navigate; onChanged: () => void; archivedInList: boolean }) {
   const [detail, setDetail] = useState<RunDetail>();
@@ -80,7 +87,10 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
     <div className="page">
       <div className="card">
         <div className="run-head">
-          <h1>{detail.summary ?? detail.task.split("\n")[0]}</h1>
+          <div className="grow">
+            <h1>{runTitle(detail)}</h1>
+            <p className="run-sub">{detail.summary ?? detail.task.split("\n")[0]}</p>
+          </div>
           <StatusPill status={detail.status} stage={detail.stage} />
         </div>
         <div className="facts">

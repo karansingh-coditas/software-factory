@@ -24,6 +24,8 @@ export interface RunListItem {
   source: string;
   task: string;
   summary?: string;
+  /** Short heading (2-5 words) from the brief; older runs have none. */
+  title?: string;
   branch?: string;
   /** The branch the run started from, when one was chosen. */
   baseBranch?: string;

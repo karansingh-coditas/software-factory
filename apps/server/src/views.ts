@@ -36,6 +36,7 @@ function listItem(homeDir: string, runId: string, manager: RunManager): RunListI
     source: meta.source,
     task: meta.task,
     ...(brief?.summary ? { summary: brief.summary } : {}),
+    ...(brief?.title?.trim() ? { title: brief.title.trim() } : {}),
     ...(branch ? { branch } : {}),
     ...(baseBranch ? { baseBranch } : {}),
     startedAt: meta.startedAt,

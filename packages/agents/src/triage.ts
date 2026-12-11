@@ -14,6 +14,7 @@ Rules:
 - If the request contains answers to earlier questions or guidance from a previous attempt, follow them and do NOT ask about those points again.
 - Pick the tier by expected size and risk:
 ${TIERS.map((t) => `  - ${t}: ${TIER_INFO[t].description}`).join("\n")}
+- title: a short heading of 2-5 words naming the change (e.g. "Modulus operator", "Login redirect fix"); summary: one sentence with the detail.
 - taskType: bugfix (wrong behaviour), feature (new behaviour), refactor, chore, docs.
 - You may look at files with read/ls/find/grep if the request mentions code you need to understand. Keep it brief: a few targeted reads (about 8 tool calls) are enough; detailed exploration happens later.
 - When done, call submit_result with the brief. Do not reply with plain text.`;

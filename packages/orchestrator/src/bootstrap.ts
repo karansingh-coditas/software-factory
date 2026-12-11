@@ -57,7 +57,7 @@ export async function bootstrapEmptyRepo(ctx: RunContext, defaultBranch: string 
   const template = templateById(decision.template)!;
   const { name, pkg } = projectNames(decision.projectName);
   const rootSha = await createRootCommit(ws, "Initial empty commit", ctx.identity);
-  const branch = await createWorkingBranch(ws, factoryBranchName("feature", `new ${name}`, ctx.runId), defaultBranch, rootSha);
+  const branch = await createWorkingBranch(ws, factoryBranchName("new_project", name), defaultBranch, rootSha);
 
   if (template.generator) {
     for (const [i, command] of template.generator().entries()) {

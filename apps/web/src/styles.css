@@ -88,7 +88,8 @@ main { overflow: auto; padding: 22px 26px 60px; }
 .card.decision.bad { border-color: var(--bad); background: linear-gradient(var(--bad-soft), var(--panel) 70%); }
 
 .run-head { display: flex; gap: 16px; align-items: flex-start; }
-.run-head h1 { margin: 0; font-size: 19px; line-height: 1.35; flex: 1; }
+.run-head h1 { margin: 0; font-size: 17px; line-height: 1.3; }
+.run-head .run-sub { margin: 3px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .facts { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; color: var(--muted); font-size: 12.5px; }
 .facts b { color: var(--text); font-weight: 550; }
 .facts .tier[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }

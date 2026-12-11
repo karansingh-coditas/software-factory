@@ -38,7 +38,10 @@ async function repo(): Promise<{ origin: string; ws: string }> {
 describe("git service", () => {
   it("builds safe, descriptive branch names", () => {
     expect(slugify("Fix: Crash when user's name is empty!!")).toBe("fix-crash-when-users-name-is-empty");
-    expect(factoryBranchName("bugfix", "Strip trailing hyphens", "20261211-101010-abc123")).toBe("factory/bugfix-strip-trailing-hyphens-abc123");
+    expect(factoryBranchName("bugfix", "Strip trailing hyphens")).toBe("factory/fix/strip-trailing-hyphens");
+    expect(factoryBranchName("feature", "Add `%` as a binary modulo operator in the backend evaluator")).toBe("factory/enha/add-as-a-binary");
+    expect(factoryBranchName("feature", "Modulus operator")).toBe("factory/enha/modulus-operator");
+    expect(factoryBranchName("new_project", "basic crud")).toBe("factory/new/basic-crud");
     expect(slugify("???")).toBe("task");
     expect(slugify("Fix slugify in src/strings.js")).toBe("fix-slugify-in-src-strings-js");
   });

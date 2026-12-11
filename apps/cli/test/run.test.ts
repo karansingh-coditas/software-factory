@@ -22,8 +22,7 @@ describe("runTask (end-to-end against a scripted model)", { timeout: 120_000 }, 
     const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent });
 
     expect(r.status, r.error).toBe("committed");
-    expect(r.branch).toMatch(/^factory\/bugfix-strip-leading-and-trailing-hyphens[a-z-]*-[0-9a-f]{6}$/);
-    expect(r.branch!.length).toBeLessThanOrEqual("factory/".length + 12 + 1 + 40 + 1 + 6);
+    expect(r.branch).toBe("factory/fix/strip-leading-and-trailing");
     // Message written by the Commit Composer (mocked), with the run trailer added by the factory.
     expect(r.commitMessage).toMatch(/^feat: change c1\n\nBody of C1\.\n\nFactory-Run: \d{8}-\d{6}-[0-9a-f]{6}\n/);
     expect(r.filesChanged).toEqual([{ status: "M", path: "src/strings.js" }]);

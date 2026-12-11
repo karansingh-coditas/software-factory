@@ -180,8 +180,16 @@ export function slugify(text: string, max = 40): string {
   return slug || "task";
 }
 
-export function factoryBranchName(taskType: string, summary: string, runId: string): string {
-  return `${FACTORY_BRANCH_PREFIX}${slugify(taskType, 12)}-${slugify(summary)}-${runId.slice(-6)}`;
+/** Branch folder per task type: factory/enha/…, factory/fix/…, … */
+const BRANCH_KIND: Record<string, string> = { feature: "enha", bugfix: "fix", refactor: "refactor", chore: "chore", docs: "docs", new_project: "new" };
+
+/**
+ * A crisp working-branch name: factory/<kind>/<a few words>, e.g. factory/enha/modulus-operator.
+ * Uniqueness comes from createWorkingBranch (it appends -2, -3, … when the name is taken).
+ */
+export function factoryBranchName(taskType: string, title: string): string {
+  const words = slugify(title, 60).split("-").slice(0, 4).join("-");
+  return `${FACTORY_BRANCH_PREFIX}${BRANCH_KIND[taskType] ?? slugify(taskType, 10)}/${slugify(words, 30)}`;
 }
 
 export function isProtectedBranch(name: string, defaultBranch: string | null): boolean {

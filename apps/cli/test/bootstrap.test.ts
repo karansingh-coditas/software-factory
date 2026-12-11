@@ -44,7 +44,7 @@ describe("new project from an empty repository", { timeout: 120_000 }, () => {
     expect(architectSaw).toContain("slugify");
 
     // History: factory root commit (empty tree) → scaffold commit (U0) → task commit, on a factory/ branch only.
-    expect(r.branch).toMatch(/^factory\/feature-new-slug-kit/);
+    expect(r.branch).toMatch(/^factory\/new\/slug-kit/);
     const log = (await git(r.workspaceDir, ["log", "--format=%s", r.branch!])).stdout.trim().split("\n");
     expect(log).toHaveLength(3);
     expect(log[2]).toBe("Initial empty commit");

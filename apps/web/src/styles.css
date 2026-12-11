@@ -63,6 +63,15 @@ body { margin: 0; }
 .run-item .title { font-weight: 550; font-size: 13.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .run-item .meta { display: flex; gap: 8px; align-items: center; color: var(--sf-muted); font-size: 12px; }
 
+/* Runs on the collapsed icon rail: the count sits on the icon's corner, blue while a run is running. */
+.rail-runs { position: relative; display: inline-flex; }
+.rail-count {
+  position: absolute; top: -7px; right: -9px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px;
+  display: grid; place-items: center; font-size: 10px; font-weight: 600; line-height: 1;
+  background: var(--sunset-muted); color: var(--sunset-foreground); box-shadow: 0 0 0 2px var(--sunset-sidebar);
+}
+.rail-count.live { background: var(--sunset-primary); color: var(--sunset-primary-foreground); }
+
 /* ── New run ─────────────────────────────────────────────────────────────── */
 
 .project-icon {

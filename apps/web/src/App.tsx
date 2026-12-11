@@ -53,8 +53,9 @@ import {
   TabsTrigger,
   Textarea,
   TopBar,
+  useSidebar,
 } from "@coditas-ai/sunset-ui";
-import { ChartBarIcon, FactoryIcon, PlugsConnectedIcon, PlusIcon } from "@phosphor-icons/react";
+import { ChartBarIcon, FactoryIcon, ListBulletsIcon, PlugsConnectedIcon, PlusIcon } from "@phosphor-icons/react";
 import { api, TOKEN, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
 import { ErrorAlert, StatusPill, timeAgo, useConfirm } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
@@ -146,7 +147,7 @@ export function App() {
 
   return (
     <SidebarProvider width="300px" enableKeyboardShortcut>
-      <Sidebar>
+      <Sidebar collapsible="icon">
         <SidebarContent>
           <SidebarHeader>
             <SidebarBrand name="Software Factory" logo={<FactoryIcon weight="duotone" />} href="#/new" themeToggle={false} />
@@ -155,6 +156,7 @@ export function App() {
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>
+                  <RailHomeItem />
                   <SidebarMenuItem>
                     <SidebarMenuButton href="#/new" variant="highlighted" tooltip="New run">
                       <PlusIcon />
@@ -173,9 +175,11 @@ export function App() {
                       <span>MCP</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
+                  <RunsRailItem count={runs.length} running={runs.filter((r) => r.status === "running").length} />
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
+            <WhenExpanded>
             <SidebarGroup>
               <Tabs value={view} onValueChange={(v) => setView(v as "runs" | "archive")}>
                 <TabsList>
@@ -206,7 +210,9 @@ export function App() {
                 ))}
               </div>
             </SidebarGroup>
+            </WhenExpanded>
           </SidebarNav>
+          <WhenExpanded>
           {view === "runs" && finished.length > 0 ? (
             <SidebarFooter>
               <Button variant="secondary" fullWidth loading={sweeping} onClick={() => void archiveFinished()}>
@@ -221,6 +227,7 @@ export function App() {
               </Button>
             </SidebarFooter>
           ) : null}
+          </WhenExpanded>
         </SidebarContent>
       </Sidebar>
       <SidebarInset>
@@ -246,6 +253,46 @@ export function App() {
       </SidebarInset>
       {confirmDialog}
     </SidebarProvider>
+  );
+}
+
+/** Shows its children only while the sidebar is expanded (always in the mobile sheet): the run list has no icon form. */
+function WhenExpanded({ children }: { children: React.ReactNode }) {
+  const { state, isMobile } = useSidebar();
+  return state === "expanded" || isMobile ? <>{children}</> : null;
+}
+
+/** On the collapsed icon rail, the app's logo (its name in the header hides there): a link to the home page. */
+function RailHomeItem() {
+  const { state, isMobile } = useSidebar();
+  if (state !== "collapsed" || isMobile) return null;
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton href="#/new" tooltip="Software Factory">
+        <FactoryIcon weight="duotone" />
+        <span>Software Factory</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+/**
+ * On the collapsed icon rail, the run list's stand-in: a Runs icon with the number of (non-archived) runs, blue
+ * while any of them is running. Clicking it opens the sidebar on the list.
+ */
+function RunsRailItem({ count, running }: { count: number; running: number }) {
+  const { state, isMobile, setOpen } = useSidebar();
+  if (state !== "collapsed" || isMobile) return null;
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton onClick={() => setOpen(true)} tooltip={`Runs: ${count}${running ? `, ${running} running` : ""}`}>
+        <span className="rail-runs">
+          <ListBulletsIcon weight="duotone" size={16} />
+          {count ? <span className={`rail-count ${running ? "live" : ""}`}>{count > 99 ? "99+" : count}</span> : null}
+        </span>
+        <span>Runs</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   );
 }
 

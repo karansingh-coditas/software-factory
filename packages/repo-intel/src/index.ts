@@ -183,11 +183,14 @@ function nodeProject(c: Ctx): string | undefined {
  *   - otherwise → `python -m venv` under toolDir + `pip install -e .` / requirements files.
  * Without dependencies installed, tests fail at import time and validation would be blind.
  */
+/** Files that make a folder a Python project of its own (its .py files are then not the root's). */
+const PY_MANIFESTS = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "requirements-dev.txt", "dev-requirements.txt", "requirements_dev.txt"];
+
 function pythonProject(c: Ctx, allowLooseFiles: boolean): string | undefined {
   const abs = join(c.ws, c.dir);
   const pyproject = readText(join(abs, "pyproject.toml"));
   const hasSetup = existsSync(join(abs, "setup.py")) || existsSync(join(abs, "setup.cfg"));
-  const reqFiles = ["requirements.txt", "requirements-dev.txt", "dev-requirements.txt", "requirements_dev.txt"].filter((f) => existsSync(join(abs, f)));
+  const reqFiles = PY_MANIFESTS.filter((f) => f.endsWith(".txt") && existsSync(join(abs, f)));
   const prefix = c.dir ? `${c.dir}/` : "";
   const ownFiles = c.files.filter((f) => f.startsWith(prefix));
   const hasManifest = pyproject !== "" || hasSetup || reqFiles.length > 0;
@@ -373,7 +376,7 @@ export function analyzeRepo(ws: string, opts: AnalyzeOptions = {}): RepoProfile 
     if (node) projects.push({ dir, stack: "node", tool: node });
     // Loose .py files only make a Python project at the root when no sub-project claims Python.
     currentStack = "python";
-    const py = pythonProject(c, dir === "" && !subprojects.some((d) => existsSync(join(ws, d, "pyproject.toml")) || existsSync(join(ws, d, "setup.py"))));
+    const py = pythonProject(c, dir === "" && !subprojects.some((d) => PY_MANIFESTS.some((m) => existsSync(join(ws, d, m)))));
     if (py) projects.push({ dir, stack: "python", tool: py });
     currentStack = "default";
     const other = otherProjects(c);

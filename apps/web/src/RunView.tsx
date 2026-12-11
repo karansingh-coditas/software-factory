@@ -109,7 +109,7 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
         ) : null}
       </div>
 
-      <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} />
+      <Details detail={detail} events={events} phase={phase} onClearPhase={() => setPhase(undefined)} after={after} />
 
       {detail.archived ? (
         <div className="card archived-banner row">
@@ -122,8 +122,6 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
       ) : null}
       {error ? <div className="error">{error}</div> : null}
 
-      <AskedQuestionsCard detail={detail} after={after} />
-      <ChangeCard detail={detail} after={after} />
       <Decision detail={detail} onNavigate={onNavigate} after={after} />
     </div>
   );
@@ -134,15 +132,12 @@ export function RunView({ runId, onNavigate, onChanged, archivedInList }: { runI
 type AskedQuestion = NonNullable<RunDetail["askedQuestions"]>[number];
 
 /** Questions an agent asked without stopping the run: the run goes on with the recommended option. */
-function AskedQuestionsCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+function QuestionsTab({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
   const questions = detail.askedQuestions ?? [];
-  if (!questions.length) return null;
+  if (!questions.length) return <div className="muted">The factory has not asked anything. Agents ask here when a crucial assumption or a knowledge gap could change what gets built.</div>;
   const open = questions.filter((q) => q.status === "open");
   return (
-    <div className={`card ${open.length && detail.actions.answerQuestions ? "decision warn" : ""}`}>
-      <h2 style={{ marginTop: 0 }}>
-        {open.length && detail.actions.answerQuestions ? `❓ ${open.length} question${open.length === 1 ? "" : "s"} from the factory` : "Questions the factory asked"}
-      </h2>
+    <div>
       {open.length && detail.actions.answerQuestions ? (
         <p className="hint" style={{ marginTop: 0 }}>
           The run did not stop: it is going with the recommended option. Answer only if that is wrong. A different answer reaches the run like a change request, and the plan is updated.
@@ -215,55 +210,62 @@ const CHANGE_STATUS: Record<string, { label: string; cls: string; hint: string }
   applied: { label: "applied", cls: "ok", hint: "Requirements and remaining plan now include it" },
 };
 
-/** Change what a running run does, like typing to a coding agent while it works (or pressing Esc first). */
-function ChangeCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+/** Change what a running run does, like typing to a coding agent while it works (or pressing Esc first). Sits at the bottom of the logs panel. */
+function InstructionsComposer({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
   const [text, setText] = useState("");
   const { busy, error, run } = useAction();
-  const changes = detail.changes ?? [];
-  if (!detail.actions.change && !changes.length) return null;
+  if (!detail.actions.change) {
+    return detail.running ? (
+      <div className="composer-note hint">The run is finishing (final checks and commit preparation) and no longer takes instructions. Once it ends, start a follow-up run with your guidance.</div>
+    ) : null;
+  }
   const send = (mode: "steer" | "interrupt") =>
     void run(async () => {
       await after(api.requestChange(detail.runId, text, mode));
       setText("");
     });
+  const ready = !busy && !!text.trim();
   return (
-    <div className="card">
-      <h2 style={{ marginTop: 0 }}>{detail.actions.change ? "✏️ Change the request while it runs" : "Change requests"}</h2>
-      {detail.actions.change ? (
-        <>
-          <p className="hint" style={{ marginTop: 0 }}>
-            Add, drop or correct something without starting over. The factory updates the requirements and re-plans the remaining work. If finished work no longer fits, it adds a step to change or undo it.
-          </p>
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="e.g. Also support a --dry-run flag, and leave the README alone."
-            aria-label="Change request"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && text.trim() && !busy) {
-                e.preventDefault();
-                send("steer");
-              }
-            }}
-          />
-          {error ? <div className="error" style={{ marginTop: 8 }}>{error}</div> : null}
-          <div className="change-actions">
-            <button className="btn primary" disabled={busy || !text.trim()} onClick={() => send("steer")} title="Ctrl+Enter">
-              Send change
-            </button>
-            <button className="btn" disabled={busy || !text.trim()} onClick={() => send("interrupt")}>
-              Interrupt &amp; apply now
-            </button>
-            <span className="hint">
-              <b>Send</b>: the running agent sees it after its current step (Ctrl+Enter). <b>Interrupt</b>: stops the current step and restarts it with your change.
-            </span>
-          </div>
-        </>
-      ) : detail.running ? (
-        <p className="hint" style={{ marginTop: 0 }}>The run is finishing (final checks and commit preparation) and no longer takes changes. Once it ends, start a follow-up run with your guidance.</p>
-      ) : null}
+    <div className="composer">
+      <div className="composer-label">Send additional instructions</div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="Tell the factory what else to do, change, or consider…"
+        aria-label="Additional instructions"
+        rows={2}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (ready) send("steer");
+          }
+        }}
+      />
+      {error ? <div className="error" style={{ marginTop: 6 }}>{error}</div> : null}
+      <div className="composer-foot">
+        <span className="hint grow">The requirements are updated and the remaining work re-planned. Shift+Enter for a new line.</span>
+        <span className="kbd-chip">Enter to send</span>
+        <button className="btn" disabled={!ready} onClick={() => send("interrupt")} title="Stop the current step and restart it with your instructions">
+          Interrupt &amp; apply now
+        </button>
+        <button className="btn primary" disabled={!ready} onClick={() => send("steer")} title="The running agent sees it after its current step (Enter)">
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Instructions sent to the run so far and how far each has got. */
+function InstructionsTab({ detail }: { detail: RunDetail }) {
+  const changes = detail.changes ?? [];
+  if (!changes.length) {
+    return <div className="muted">{detail.actions.change ? "No instructions sent yet. Use the box below to add, drop or correct something without starting over." : "No instructions were sent to this run."}</div>;
+  }
+  return (
+    <div>
       {changes.length ? (
-        <ul className="changes-list">
+        <ul className="changes-list" style={{ marginTop: 0 }}>
           {changes.map((c) => {
             const st = CHANGE_STATUS[c.status] ?? CHANGE_STATUS.queued!;
             return (
@@ -562,7 +564,7 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
 
 // ── Details tabs ────────────────────────────────────────────────────────────
 
-function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; events: StreamEvent[]; phase?: string | undefined; onClearPhase: () => void }) {
+function Details({ detail, events, phase, onClearPhase, after }: { detail: RunDetail; events: StreamEvent[]; phase?: string | undefined; onClearPhase: () => void; after: (p: Promise<unknown>) => Promise<void> }) {
   const [tab, setTab] = useState("activity");
   const [diff, setDiff] = useState<string>();
   const [tools, setTools] = useState(false);
@@ -578,14 +580,20 @@ function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; e
     ["plan", "Brief & plan"],
     ["review", `Review${detail.findings?.length ? ` (${detail.findings.length})` : ""}`],
     ["changes", "Changes"],
+    ["questions", `Questions${detail.askedQuestions?.length ? ` (${detail.askedQuestions.length})` : ""}`],
+    ["instructions", `Instructions${detail.changes?.length ? ` (${detail.changes.length})` : ""}`],
   ] as const;
+  const openQuestions = detail.actions.answerQuestions ? (detail.askedQuestions ?? []).filter((q) => q.status === "open").length : 0;
   const reports = useReports(detail, events);
   const latest = reports.at(-1);
   return (
     <div className="card">
       <div className="tabs">
         {tabs.map(([id, label]) => (
-          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>{label}</button>
+          <button key={id} className={`tab ${tab === id ? "active" : ""}`} onClick={() => setTab(id)}>
+            {label}
+            {id === "questions" && openQuestions ? <span className="pill warn" style={{ marginLeft: 6 }} title="Open questions: the run is going with the recommended option">{openQuestions} open</span> : null}
+          </button>
         ))}
         <span className="grow" />
         <button
@@ -619,6 +627,9 @@ function Details({ detail, events, phase, onClearPhase }: { detail: RunDetail; e
       {tab === "plan" ? <PlanTab detail={detail} /> : null}
       {tab === "review" ? <ReviewTab detail={detail} /> : null}
       {tab === "changes" ? (diff === undefined ? <div className="muted">Loading…</div> : <DiffView text={diff} />) : null}
+      {tab === "questions" ? <QuestionsTab detail={detail} after={after} /> : null}
+      {tab === "instructions" ? <InstructionsTab detail={detail} /> : null}
+      <InstructionsComposer detail={detail} after={after} />
     </div>
   );
 }

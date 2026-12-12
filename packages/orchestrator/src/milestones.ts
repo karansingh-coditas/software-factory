@@ -10,7 +10,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { milestonePlannerSpec, plannerSpec, renderMilestonePlan, renderMilestonePrompt, renderPlanPrompt, type MilestonePlan } from "@factory/agents";
 import type { HumanQuestion, Plan, TaskBrief, WorkUnit } from "@factory/core";
-import { changedBetween } from "@factory/git";
 import type { RunContext } from "./context.ts";
 import { ANSWERS_HEADING } from "./followup.ts";
 import { reviewAndCorrect } from "./review.ts";

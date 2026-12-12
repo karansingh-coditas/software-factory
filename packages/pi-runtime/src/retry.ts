@@ -41,6 +41,8 @@ export async function invokeWithRetry<S extends TSchema>(
     if (!limited || attempt >= policy.retries || input.signal?.aborted) return out;
     opts.onRetry?.({ type: "rate_limited", role: spec.role, attempt: attempt + 1, waitMs: policy.waitMs });
     await sleep(policy.waitMs, input.signal);
+    // Cancelled or interrupted while waiting: report it as such instead of starting another attempt.
+    if (input.signal?.aborted) return { ok: false, reason: "aborted", usage: out.usage, ...(out.sessionFile ? { sessionFile: out.sessionFile } : {}) };
   }
 }
 

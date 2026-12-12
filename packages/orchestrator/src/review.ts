@@ -15,7 +15,7 @@ import {
 } from "@factory/agents";
 import { changedBetween, restoreWorkspace, snapshotWorkspace } from "@factory/git";
 import { renderConventions } from "@factory/repo-intel";
-import { compareToBaseline, passed, type CheckRun, type ValidationVerdict } from "@factory/validation";
+import { passed, type CheckRun, type ValidationVerdict } from "@factory/validation";
 import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { currentDiff } from "./units.ts";
 import { contextBudgetChars, type ReviewSummary, type UnitOutcome } from "./types.ts";

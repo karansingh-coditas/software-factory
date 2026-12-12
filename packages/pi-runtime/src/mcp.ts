@@ -16,10 +16,6 @@ export const mcpNamespace = (server: string) => `mcp__${server.replace(/[^A-Za-z
 /** A tool-name pattern on a server's raw tool names, as a pattern on Pi tool names. */
 const qualified = (server: string, pattern: string) => `${mcpNamespace(server)}__${pattern.replace(/[^A-Za-z0-9_*]/g, "_")}`;
 
-export interface SessionMcp {
-  servers: ResolvedMcpServer[];
-}
-
 /** Tool patterns the guard allows / denies for these servers. */
 export function mcpToolPatterns(servers: readonly ResolvedMcpServer[]): { allow: string[]; deny: string[] } {
   return {

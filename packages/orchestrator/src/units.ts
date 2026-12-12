@@ -19,7 +19,7 @@ import {
   selectContext,
 } from "@factory/agents";
 import { changedBetween, diffBetween, git, restoreWorkspace, revParse, snapshotWorkspace, type Snapshot } from "@factory/git";
-import { compareToBaseline, passed, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
+import { passed, type CheckRun, type CommandResult, type ValidationVerdict } from "@factory/validation";
 import { assertWorkspaceIntact, type RunContext } from "./context.ts";
 import { contextBudgetChars, type UnitOutcome } from "./types.ts";
 import type { Folded } from "./replan.ts";

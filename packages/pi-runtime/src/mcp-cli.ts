@@ -137,9 +137,16 @@ export function loginMcpServer(rt: FactoryPiRuntime, name: string, timeoutMs = 3
       const m = /https?:\/\/[^\s"'<>]+/.exec(seen);
       if (m) foundUrl(m[0]);
     },
-  }).then((r) => {
-    foundUrl(undefined);
-    return { ok: r.code === 0, output: `${r.stdout}${r.stderr}`.trim().slice(-2000) };
-  });
+  }).then(
+    (r) => {
+      foundUrl(undefined);
+      return { ok: r.code === 0, output: `${r.stdout}${r.stderr}`.trim().slice(-2000) };
+    },
+    // Pi could not be started (or its config not written): a failed sign-in, never a rejection.
+    (e: unknown) => {
+      foundUrl(undefined);
+      return { ok: false, output: e instanceof Error ? e.message : String(e) };
+    },
+  );
   return { url, done };
 }

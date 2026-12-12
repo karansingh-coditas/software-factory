@@ -125,12 +125,19 @@ export function createMcpApi(rt: FactoryPiRuntime) {
         signingIn.add(name);
         const { url, done } = loginMcpServer(rt, name);
         // When sign-in finishes, check the connection so the page shows the result.
-        void done.then(async (r) => {
-          signingIn.delete(name);
-          if (r.ok) await test(name);
-          else status.set(name, { ok: false, state: "needs-auth", tools: [], error: `Sign-in did not complete: ${r.output.split("\n").filter(Boolean).at(-1) ?? "no output"}`, at: new Date().toISOString() });
-        });
-        const authorizationUrl = await Promise.race([url, new Promise<undefined>((r) => setTimeout(() => r(undefined), 15_000))]);
+        // Never rejects into the void (that would crash the server), and always clears the in-progress flag.
+        const failed = (error: string) => status.set(name, { ok: false, state: "needs-auth", tools: [], error, at: new Date().toISOString() });
+        void done
+          .then(async (r) => {
+            signingIn.delete(name);
+            if (r.ok) await test(name);
+            else failed(`Sign-in did not complete: ${r.output.split("\n").filter(Boolean).at(-1) ?? "no output"}`);
+          })
+          .catch((e: unknown) => failed(`Sign-in failed: ${e instanceof Error ? e.message : String(e)}`))
+          .finally(() => signingIn.delete(name));
+        let timer: NodeJS.Timeout | undefined;
+        const authorizationUrl = await Promise.race([url, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), 15_000)))]);
+        clearTimeout(timer);
         return { status: 202, body: { ...(authorizationUrl ? { url: authorizationUrl } : {}), overview: overview() } };
       }
       default:

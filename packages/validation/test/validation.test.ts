@@ -42,6 +42,21 @@ describe("runCommand", () => {
     const r = await runCommand({ kind: "test", command: 'node -e "setTimeout(() => {}, 60000)"', source: "t" }, { cwd, timeoutMs: 1000 });
     expect(r.timedOut).toBe(true);
   });
+
+  it("kills a command when its signal aborts, and skips commands already cancelled", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "sf-val-"));
+    const ac = new AbortController();
+    const started = Date.now();
+    setTimeout(() => ac.abort(), 500);
+    const r = await runCommand({ kind: "test", command: 'node -e "setTimeout(() => {}, 60000)"', source: "t" }, { cwd, timeoutMs: 60_000, signal: ac.signal });
+    expect(r).toMatchObject({ aborted: true, timedOut: false });
+    expect(Date.now() - started).toBeLessThan(30_000);
+
+    const skipped = await runCommand({ kind: "test", command: 'node -e "process.exit(0)"', source: "t" }, { cwd, timeoutMs: 60_000, signal: ac.signal });
+    expect(skipped).toMatchObject({ aborted: true, exitCode: null, durationMs: 0 });
+    const checks = await runChecks([{ id: "test", kind: "test", command: 'node -e "process.exit(0)"', source: "t", cwd: "" }], { cwd, timeoutMs: 60_000, label: "x", signal: ac.signal });
+    expect(checks.results).toEqual([]);
+  });
 });
 
 describe("runChecks across projects", () => {

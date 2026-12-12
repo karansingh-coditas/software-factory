@@ -36,7 +36,7 @@ import { learnFromRun } from "./learn.ts";
 import { bootstrapEmptyRepo, type BootstrapOutcome } from "./bootstrap.ts";
 import { milestoneGate, runMilestones, type MilestonesResult } from "./milestones.ts";
 import type { RunContext } from "./context.ts";
-import { createRunContext, RunCancelled, runOnBase } from "./context.ts";
+import { createRunContext, RunCancelled, runOnBase, throwIfCancelled } from "./context.ts";
 import { eagerBaseline, lazyBaseline } from "./baseline.ts";
 import { reviewAndCorrect } from "./review.ts";
 import { maxTier, tierFloor } from "./tiering.ts";
@@ -193,7 +193,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     emit({ type: choice.sandbox.kind === "container" ? "info" : "warn", message: `repository scripts run in: ${choice.sandbox.describe}; source ${choice.trusted ? "trusted" : "untrusted"} (${choice.trustReason})` });
     const cloneAuth = credentialFor(opts.rt.config, opts.source);
     if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", username: cloneAuth.username } });
-    await cloneRepo(opts.source, ws, cloneAuth);
+    await cloneRepo(opts.source, ws, cloneAuth, opts.signal);
     if (opts.baseBranch) await checkoutBranch(ws, opts.baseBranch);
     const gitState = await inspectRepo(ws);
     // Work starts from (and is later compared against) the checked-out branch: the chosen one, or the default.
@@ -239,6 +239,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
       for (const install of group) {
         const logName = `install-${install.id.replace(/[^\w.-]+/g, "_")}.log`;
         const r: CommandResult = await runCommand(install, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, logName), knownSecrets: secrets, ...ctx.exec, phase: "install" });
+        throwIfCancelled(opts.signal);
         emit({ type: "check", label: "install", result: { id: install.id, kind: "install", command: r.command, ok: passed(r), durationMs: r.durationMs } });
         if (!passed(r)) emit({ type: "warn", message: `dependency install failed for ${install.id} (exit ${r.exitCode}); its checks will likely fail. See logs/${logName}` });
       }

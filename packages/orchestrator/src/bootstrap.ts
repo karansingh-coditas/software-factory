@@ -14,7 +14,7 @@ import { architectSpec, renderArchitectPrompt, type StackDecision } from "@facto
 import type { HumanQuestion } from "@factory/core";
 import { createRootCommit, createWorkingBranch, factoryBranchName } from "@factory/git";
 import { passed, runCommand } from "@factory/validation";
-import type { RunContext } from "./context.ts";
+import { throwIfCancelled, type RunContext } from "./context.ts";
 import { ANSWERS_HEADING } from "./followup.ts";
 import { projectNames, templateById, TEMPLATES, writeTemplate, type Template } from "./scaffold.ts";
 
@@ -63,6 +63,7 @@ export async function bootstrapEmptyRepo(ctx: RunContext, defaultBranch: string 
     for (const [i, command] of template.generator().entries()) {
       ctx.emit({ type: "info", message: `scaffolding with the official generator: ${command}` });
       const r = await runCommand({ kind: "install", command, source: `template:${template.id}` }, { cwd: ws, timeoutMs: opts.installTimeoutMs ?? 15 * 60_000, logPath: join(ctx.logs, `scaffold-${i}.log`), knownSecrets: opts.rt.knownSecrets, ...ctx.exec, phase: "install" });
+      throwIfCancelled(opts.signal);
       if (!passed(r)) return { kind: "failed", error: `Generator \`${command}\` failed (exit ${r.exitCode}); see logs/scaffold-${i}.log` };
     }
   }

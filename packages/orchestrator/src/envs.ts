@@ -1,7 +1,7 @@
 // Persistent per-project tool environments (venvs, JVM/.NET caches) shared between runs of the same source.
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 export const ENV_MAX_AGE_DAYS = 60;
 const LOCK_MAX_AGE_MS = 6 * 3_600_000;

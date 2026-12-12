@@ -1,6 +1,5 @@
 import { UnitResult, type TaskBrief } from "@factory/core";
 import type { AgentSpec } from "@factory/pi-runtime";
-import { renderRepoSummary, type RepoProfile } from "@factory/repo-intel";
 import type { CommandResult } from "@factory/validation";
 
 export const IMPLEMENTER_SYSTEM_PROMPT = `You are the Implementer agent of an autonomous software factory. You change code in an existing repository to satisfy a task brief.
@@ -31,31 +30,6 @@ function renderBrief(brief: TaskBrief): string {
   const assumptions = brief.assumptions.length ? brief.assumptions.map((a) => `- ${a.id}: ${a.text}`).join("\n") : "- none";
   const oos = brief.outOfScope.length ? brief.outOfScope.map((o) => `- ${o}`).join("\n") : "- nothing listed";
   return `Summary: ${brief.summary}\nType: ${brief.taskType}\n\nRequirements:\n${reqs}\n\nAssumptions:\n${assumptions}\n\nOut of scope:\n${oos}`;
-}
-
-export function renderImplementPrompt(args: {
-  task: string;
-  brief: TaskBrief;
-  profile: RepoProfile;
-  context: string;
-  checkKinds: string[];
-  /** Where the Explorer agent says the change belongs. */
-  explorerNotes?: string;
-}): string {
-  return `## Original request
-${args.task.trim()}
-
-## Task brief
-${renderBrief(args.brief)}
-
-## Repository
-${renderRepoSummary(args.profile, 60)}
-
-Checks you can run with run_check: ${args.checkKinds.length ? args.checkKinds.join(", ") : "none (no checks were discovered)"}
-${args.explorerNotes ? `\n## Where to make the change (from exploration)\n${args.explorerNotes}\n` : ""}
-${args.context}
-
-Implement the task now.`;
 }
 
 export function renderFixPrompt(args: { brief: TaskBrief; failures: CommandResult[]; attempt: number; files?: string[] }): string {

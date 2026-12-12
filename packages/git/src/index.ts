@@ -39,7 +39,7 @@ export function authConfigArgs(): string[] {
 }
 
 /** `input`: text written to git's stdin (e.g. paths for `--stdin-paths`). */
-export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth; input?: string } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth; input?: string; signal?: AbortSignal } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
   if (opts.auth) {
     env.FACTORY_GIT_USERNAME = opts.auth.username;
@@ -54,6 +54,7 @@ export function git(cwd: string, args: string[], opts: { allowFailure?: boolean;
         cwd,
         maxBuffer: 64 * 1024 * 1024,
         windowsHide: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
         // Never block on an interactive credential prompt. Without `auth`, whatever helper the host has applies.
         env,
       },
@@ -87,12 +88,12 @@ export function assertSafeSource(source: string): void {
   if (/^ext::/i.test(source)) throw new GitError("The ext:: transport is not allowed", [], "");
 }
 
-export async function cloneRepo(source: string, dest: string, auth?: GitAuth): Promise<void> {
+export async function cloneRepo(source: string, dest: string, auth?: GitAuth, signal?: AbortSignal): Promise<void> {
   assertSafeSource(source);
   if (/^[a-z]+:\/\/[^/]*@/i.test(source)) throw new GitError("Do not put credentials in the repository URL; store them with `factory credentials add`.", [], "");
   // core.autocrlf=false: the workspace holds the repository's exact bytes on every OS, so diffs, snapshots
   // and agent edits never pick up host-dependent line-ending conversions (.gitattributes still applies).
-  await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest], auth ? { auth } : {});
+  await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest], { ...(auth ? { auth } : {}), ...(signal ? { signal } : {}) });
 }
 
 /** Reject branch names git would not accept (or would read as an option). */
@@ -232,26 +233,6 @@ export async function stageAndDiff(ws: string): Promise<{ files: ChangedFile[]; 
 export interface CommitIdentity {
   name: string;
   email: string;
-}
-
-/**
- * Commit the staged change on the current branch. Refuses if the current branch is not a factory branch,
- * is protected, or equals the default branch. The identity is passed per-command; repo config is untouched.
- */
-export async function commitStaged(ws: string, message: string, identity: CommitIdentity, defaultBranch: string | null): Promise<string> {
-  const branch = await out(ws, ["symbolic-ref", "--short", "HEAD"]);
-  if (!branch.startsWith(FACTORY_BRANCH_PREFIX) || isProtectedBranch(branch, defaultBranch)) {
-    throw new GitError(`Refusing to commit on "${branch}": not a factory working branch`, [], "");
-  }
-  const dir = mkdtempSync(join(tmpdir(), "sf-commit-"));
-  const msgFile = join(dir, "MSG");
-  writeFileSync(msgFile, message.endsWith("\n") ? message : `${message}\n`);
-  try {
-    await git(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit", "-q", "-F", msgFile]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  return out(ws, ["rev-parse", "HEAD"]);
 }
 
 export async function revParse(ws: string, ref: string): Promise<string | null> {
@@ -444,12 +425,4 @@ export async function pushBranchUnguarded(ws: string, remote: string, branch: st
   // No --no-verify: the user's own pre-push hooks (e.g. via a global core.hooksPath) still apply.
   const r = await git(ws, ["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`], auth ? { auth } : {});
   return `${r.stdout}${r.stderr}`.trim();
-}
-
-/** Discard all uncommitted work in the factory's own clone (used to roll back a failed attempt). */
-export async function resetWorkspace(ws: string): Promise<void> {
-  const branch = await out(ws, ["symbolic-ref", "--short", "HEAD"]);
-  if (!branch.startsWith(FACTORY_BRANCH_PREFIX)) throw new GitError(`Refusing to reset non-factory branch "${branch}"`, [], "");
-  await git(ws, ["reset", "-q", "--hard", "HEAD"]);
-  await git(ws, ["clean", "-q", "-fd"]); // keeps ignored files (node_modules) for speed
 }

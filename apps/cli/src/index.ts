@@ -242,6 +242,8 @@ async function main(argv: string[]): Promise<number> {
       const rt = await createFactoryPiRuntime(config);
       const manager = new RunManager(rt, { maxConcurrent: Number(process.env.FACTORY_MAX_CONCURRENT_RUNS ?? 2), runDefaults: { rateLimit } });
       const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+      // A stray rejection must not take the server (and every active run) down with it.
+      process.on("unhandledRejection", (reason) => console.error("Unhandled rejection (server keeps running):", reason));
       const srv = await startServer({ manager, webDir, port: Number(values.port) });
       console.log(`Software Factory UI: ${srv.url}   (model ${config.llm.provider}/${config.llm.modelId})`);
       if (!existsSync(join(webDir, "index.html"))) console.log("  The UI is not built yet: npm run web:build (the API is available meanwhile).");

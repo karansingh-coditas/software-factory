@@ -30,7 +30,7 @@ export interface PreparedCommand {
   args?: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
-  /** Extra cleanup on timeout (e.g. kill the container, which outlives its CLI process). */
+  /** Extra cleanup on timeout or abort (e.g. kill the container, which outlives its CLI process). */
   onTimeout?: () => void;
 }
 

@@ -35,7 +35,7 @@ export interface RunContext {
   identity: CommitIdentity;
   checkTimeoutMs: number;
   /** Where repository scripts run (set in PREPARE) and the host-side tool dir mounted for them. */
-  exec: { sandbox?: Sandbox; toolDir: string };
+  exec: { sandbox?: Sandbox; toolDir: string; signal?: AbortSignal };
   /** Persistent per-project tool environment (locked by this run); released when the run ends. */
   projectEnv?: ProjectEnv;
   usage: RunUsage;
@@ -91,9 +91,14 @@ export interface RunContext {
   lessonsFor(query: string): string;
   /** Files installs/checks write on their own (e.g. a tracked *.egg-info, a stamped file): not part of the change. */
   toolingPaths: string[];
+  /**
+   * Per tooling path, every content (blob hash, or "deleted") the tooling itself produced. A tooling path
+   * is reverted only while it holds one of these, so an agent's deliberate edit to it is kept.
+   */
+  toolingHashes: Map<string, Set<string>>;
   /** Record files the tooling changed during installs. Call before any agent runs. */
   recordTooling(): Promise<void>;
-  /** Revert tooling-generated files so they never enter a snapshot, diff or commit. */
+  /** Revert tooling-generated files so they never enter a snapshot, diff or commit (files the agent changed since are kept). */
   cleanTooling(): Promise<void>;
   /**
    * Run `fn` (a check) and record every file it wrote that was clean before (unchanged from HEAD, or
@@ -173,6 +178,7 @@ export function runOnBase(ctx: RunContext, cmd: DiscoveredCommand): Promise<Comm
   const safe = cmd.id.replace(/[^\w.-]+/g, "_");
   const once = async (label: string) => {
     const r = await runCommand(cmd, { cwd: ctx.ws, timeoutMs: ctx.checkTimeoutMs, logPath: join(ctx.logs, `${label}-${safe}.log`), knownSecrets: ctx.opts.rt.knownSecrets, ...ctx.exec });
+    throwIfCancelled(ctx.opts.signal);
     ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs, ...(r.tests ? { tests: r.tests } : {}) } });
     return r;
   };
@@ -207,6 +213,11 @@ export class RunCancelled extends Error {
   }
 }
 
+/** Commands are killed when the run is cancelled; stop right after instead of reading the result as a failure. */
+export function throwIfCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new RunCancelled();
+}
+
 export function createRunContext(args: { opts: RunOptions; runId: string; runDir: string; identity: CommitIdentity }): RunContext {
   const { opts, runId, runDir } = args;
   const ws = join(runDir, "workspace");
@@ -218,6 +229,14 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     if (!paths.length) return;
     ctx.emit({ type: "info", message: `installs/checks modify ${paths.length} file(s) on their own (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); they are kept out of the change` });
   };
+  /** Record that the tooling produced this content at this path (see toolingHashes). */
+  const toolingMade = (path: string, hash: string) => {
+    const seen = ctx.toolingHashes.get(path) ?? new Set<string>();
+    seen.add(hash);
+    ctx.toolingHashes.set(path, seen);
+  };
+  /** Tooling paths already reported as kept because the agent changed them (warn once each). */
+  const keptTooling = new Set<string>();
 
   const changes = opts.changes ?? new ChangeInbox();
   const observers = new Set<(e: RunEvent) => void>();
@@ -261,7 +280,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     sessions,
     identity: args.identity,
     checkTimeoutMs: opts.checkTimeoutMs ?? 10 * 60_000,
-    exec: { toolDir: join(runDir, "tools") },
+    exec: { toolDir: join(runDir, "tools"), ...(opts.signal ? { signal: opts.signal } : {}) },
     usage: { agentCalls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byRole: {} },
     currentStage: "prepare",
     changes,
@@ -397,6 +416,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       }
       const runAll = () => runChecks(selected, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logDir: logs, label, knownSecrets: opts.rt.knownSecrets, ...ctx.exec });
       const run = await (checkOpts?.detectTooling === false ? runAll() : ctx.withToolingDetection(runAll));
+      throwIfCancelled(opts.signal);
       for (const r of run.results) ctx.emit({ type: "check", label, result: { id: r.id, kind: r.kind, command: r.command, ok: passed(r), durationMs: r.durationMs, ...(r.tests ? { tests: r.tests } : {}) } });
       return run;
     },
@@ -418,6 +438,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
         const retryLabel = `${label}-retry`;
         const logPath = join(logs, `${retryLabel}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`);
         const retry = await ctx.withToolingDetection(() => runCommand(cmd, { cwd: ws, timeoutMs: ctx.checkTimeoutMs, logPath, knownSecrets: opts.rt.knownSecrets, ...ctx.exec }));
+        throwIfCancelled(opts.signal);
         ctx.emit({ type: "check", label: retryLabel, result: { id: retry.id, kind: retry.kind, command: retry.command, ok: passed(retry), durationMs: retry.durationMs, ...(retry.tests ? { tests: retry.tests } : {}) } });
         if (passed(retry)) {
           flaky.push(cmd.id);
@@ -435,8 +456,11 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       return { run, verdict: compareToBaseline(baseline.known(), run), flaky };
     },
     toolingPaths: [],
+    toolingHashes: new Map(),
     async recordTooling() {
-      ctx.toolingPaths = await changedPaths(ws);
+      const snap = await snapshotChanged(ws);
+      ctx.toolingPaths = [...snap.keys()];
+      for (const [p, h] of snap) toolingMade(p, h);
       reportTooling(ctx.toolingPaths);
       await ctx.cleanTooling();
     },
@@ -445,6 +469,13 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       const result = await fn();
       const after = await snapshotChanged(ws);
       const known = new Set(ctx.toolingPaths);
+      // A known tooling file the check wrote again: that content is tooling output too, unless it held
+      // the agent's own edit before the check (then it is the agent's file, rewritten like a formatter would).
+      for (const p of known) {
+        const b = before.get(p);
+        const a = after.get(p);
+        if (a !== undefined && a !== b && (b === undefined || ctx.toolingHashes.get(p)?.has(b))) toolingMade(p, a);
+      }
       const written = [...new Set([...before.keys(), ...after.keys()])].filter((p) => !known.has(p) && before.get(p) !== after.get(p));
       // Dirty before the check and not tooling: the change's own file. A check rewriting it (a formatter)
       // is kept; reverting it to HEAD would throw the change away.
@@ -454,6 +485,7 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
       }
       const added = written.filter((p) => !before.has(p));
       if (added.length) {
+        for (const p of added) toolingMade(p, after.get(p) ?? "deleted");
         ctx.toolingPaths.push(...added);
         reportTooling(added);
         await ctx.cleanTooling();
@@ -462,10 +494,24 @@ export function createRunContext(args: { opts: RunOptions; runId: string; runDir
     },
     async cleanTooling() {
       if (!ctx.toolingPaths.length) return;
-      const tracked = new Set((await git(ws, ["ls-files", "-z", "--", ...ctx.toolingPaths])).stdout.split("\0").filter(Boolean).map((p) => p.replace(/\\/g, "/")));
-      const trackedPaths = ctx.toolingPaths.filter((p) => tracked.has(p));
+      const current = await snapshotChanged(ws);
+      const revert: string[] = [];
+      for (const p of ctx.toolingPaths) {
+        const h = current.get(p);
+        if (h === undefined) continue; // already clean
+        if (ctx.toolingHashes.get(p)?.has(h) ?? true) revert.push(p);
+        else if (!keptTooling.has(p)) {
+          // Changed to something the tooling never produced: an agent's deliberate edit (e.g. a dependency
+          // bump in a lockfile). Keep it; reverting would silently drop part of the change.
+          keptTooling.add(p);
+          ctx.emit({ type: "warn", message: `${p} is also written by installs/checks, but the agent changed it: keeping the agent's version` });
+        }
+      }
+      if (!revert.length) return;
+      const tracked = new Set((await git(ws, ["ls-files", "-z", "--", ...revert])).stdout.split("\0").filter(Boolean).map((p) => p.replace(/\\/g, "/")));
+      const trackedPaths = revert.filter((p) => tracked.has(p));
       if (trackedPaths.length) await git(ws, ["checkout", "-q", "HEAD", "--", ...trackedPaths]);
-      for (const p of ctx.toolingPaths.filter((x) => !tracked.has(x))) rmSync(join(ws, p), { force: true, recursive: true });
+      for (const p of revert.filter((x) => !tracked.has(x))) rmSync(join(ws, p), { force: true, recursive: true });
     },
   };
   return ctx;

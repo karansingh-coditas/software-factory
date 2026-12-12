@@ -29,7 +29,7 @@ export function createRunCheckTool(opts: {
   wrap?: (run: () => Promise<CommandResult>) => Promise<CommandResult>;
   onRun?: (id: string, ok: boolean) => void;
   /** Where the check runs (container or hardened host) and the tool dir it may use. */
-  exec?: { sandbox?: Sandbox; toolDir: string };
+  exec?: { sandbox?: Sandbox; toolDir: string; signal?: AbortSignal };
 }) {
   const checks = opts.commands.filter((c) => c.kind !== "install");
   const ids = checks.map((c) => c.id);
@@ -44,7 +44,7 @@ export function createRunCheckTool(opts: {
     // "web:test"); the tool resolves unambiguous kinds itself and explains the valid ids otherwise.
     parameters: Type.Object({ kind: Type.String({ description: `Check id, one of: ${available.join(", ")}` }) }),
     executionMode: "sequential",
-    async execute(_id, params): Promise<{ content: { type: "text"; text: string }[]; details: CheckDetails; isError?: boolean }> {
+    async execute(_id, params, signal): Promise<{ content: { type: "text"; text: string }[]; details: CheckDetails; isError?: boolean }> {
       // Accept a bare kind ("test") when it is unambiguous, since models often drop the project prefix.
       const cmd = checks.find((c) => c.id === params.kind) ?? (checks.filter((c) => c.kind === params.kind).length === 1 ? checks.find((c) => c.kind === params.kind) : undefined);
       if (!cmd) {
@@ -54,12 +54,14 @@ export function createRunCheckTool(opts: {
           isError: true,
         };
       }
-      const run = () => runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000, ...opts.exec });
+      // Killed when the run is cancelled or the agent's session is aborted (interrupt).
+      const signals = [opts.exec?.signal, signal].filter((s): s is AbortSignal => !!s);
+      const run = () => runCommand(cmd, { cwd: opts.workspaceDir, timeoutMs: opts.timeoutMs, knownSecrets: opts.knownSecrets, tailChars: 4000, ...opts.exec, ...(signals.length ? { signal: AbortSignal.any(signals) } : {}) });
       const r = await (opts.wrap ? opts.wrap(run) : run());
       const ok = passed(r);
       opts.onRun?.(cmd.id, ok);
       const failedBeforeChange = !ok && !!opts.failedBeforeChange && (await opts.failedBeforeChange(cmd));
-      const status = r.timedOut ? `TIMED OUT after ${Math.round(r.durationMs / 1000)}s` : ok ? "PASSED" : `FAILED (exit ${r.exitCode})`;
+      const status = r.aborted ? "STOPPED (cancelled)" : r.timedOut ? `TIMED OUT after ${Math.round(r.durationMs / 1000)}s` : ok ? "PASSED" : `FAILED (exit ${r.exitCode})`;
       const note = !ok && failedBeforeChange
         ? "\n\nNOTE: this check ALREADY FAILED before your change (baseline). Fix only failures your change caused; do not try to repair unrelated, pre-existing failures."
         : "";

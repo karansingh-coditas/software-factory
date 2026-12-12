@@ -8,7 +8,6 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 
 export type CommandKind = "install" | "build" | "typecheck" | "lint" | "test";
-export const CHECK_KINDS: readonly Exclude<CommandKind, "install">[] = ["build", "typecheck", "lint", "test"];
 
 export interface DiscoveredCommand {
   /** Unique id: the kind for the root project ("test"), "<dir>:<kind>" for sub-projects ("backend:test"). */
@@ -400,10 +399,6 @@ export function analyzeRepo(ws: string, opts: AnalyzeOptions = {}): RepoProfile 
     ...(readmeExcerpt ? { readmeExcerpt } : {}),
     hasTests: files.some(isTestFile),
   };
-}
-
-export function commandFor(profile: RepoProfile, kind: CommandKind): DiscoveredCommand | undefined {
-  return profile.commands.find((c) => c.kind === kind);
 }
 
 /** Compact, prompt-ready description of the repository. */

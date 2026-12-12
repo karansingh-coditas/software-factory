@@ -1,9 +1,9 @@
 /**
  * Repo map (BLUEPRINT §6.1): a file dependency graph from imports + symbol references, ranked with
- * personalised PageRank around the task, rendered as a compact "file → key symbols" outline.
+ * a one-hop neighbourhood ranking around the task, rendered as a compact "file → key symbols" outline.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { isTestFile } from "./index.ts";
 import type { FileSymbols, SymbolIndex } from "./symbols.ts";
 
@@ -85,54 +85,13 @@ export function buildGraph(ws: string, index: SymbolIndex, allFiles: readonly st
   return g;
 }
 
-/**
- * Personalised PageRank. Rank flows along dependencies (A → what A uses) and, at half weight, back
- * to dependants (callers and tests of a seed are relevant too).
- */
-export function pageRank(g: RepoGraph, personalization: Map<string, number>, iterations = 40, damping = 0.85): Map<string, number> {
-  const nodes = g.nodes;
-  const idx = new Map(nodes.map((n, i) => [n, i]));
-  const n = nodes.length;
-  if (n === 0) return new Map();
-  const adj: { to: number; w: number }[][] = nodes.map(() => []);
-  for (const [from, m] of g.out) {
-    const fi = idx.get(from);
-    if (fi === undefined) continue;
-    for (const [to, w] of m) {
-      const ti = idx.get(to);
-      if (ti === undefined) continue;
-      adj[fi]!.push({ to: ti, w });
-      adj[ti]!.push({ to: fi, w: w * 0.5 });
-    }
-  }
-  const outSum = adj.map((es) => es.reduce((s, e) => s + e.w, 0));
-  let pTotal = 0;
-  for (const v of personalization.values()) pTotal += v;
-  const p = new Float64Array(n);
-  if (pTotal > 0) for (const [f, v] of personalization) { const i = idx.get(f); if (i !== undefined) p[i] = v / pTotal; }
-  else p.fill(1 / n);
-
-  let r = Float64Array.from(p);
-  for (let it = 0; it < iterations; it++) {
-    const next = new Float64Array(n);
-    let dangling = 0;
-    for (let i = 0; i < n; i++) {
-      if (outSum[i] === 0) { dangling += r[i]!; continue; }
-      for (const e of adj[i]!) next[e.to] = next[e.to]! + (damping * r[i]! * e.w) / outSum[i]!;
-    }
-    for (let i = 0; i < n; i++) next[i] = next[i]! + (1 - damping) * p[i]! + damping * dangling * p[i]!;
-    r = next;
-  }
-  return new Map(nodes.map((node, i) => [node, r[i]!]));
-}
-
 export interface Seed {
   path: string;
   weight: number;
   why: string;
 }
 
-/** Turn task keywords into PageRank seeds: file names, symbol names, explicit paths. */
+/** Turn task keywords into ranking seeds: file names, symbol names, explicit paths. */
 export function seedsFromKeywords(index: SymbolIndex, files: readonly string[], keywords: readonly string[]): Seed[] {
   const seeds = new Map<string, Seed>();
   const bump = (path: string, w: number, why: string) => {
@@ -163,16 +122,6 @@ export function seedsFromKeywords(index: SymbolIndex, files: readonly string[], 
 export interface RankedFile {
   path: string;
   score: number;
-}
-
-export function rankFiles(g: RepoGraph, seeds: readonly Seed[], opts: { includeTests?: boolean; damping?: number } = {}): RankedFile[] {
-  const pers = new Map<string, number>();
-  for (const s of seeds) pers.set(s.path, (pers.get(s.path) ?? 0) + s.weight);
-  const ranks = pageRank(g, pers, 40, opts.damping ?? 0.85);
-  return [...ranks.entries()]
-    .filter(([p]) => opts.includeTests !== false || !isTestFile(p))
-    .map(([path, score]) => ({ path, score }))
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
 }
 
 /**
@@ -280,4 +229,3 @@ export function sliceFile(ws: string, fs: FileSymbols, focus: ReadonlySet<string
   return out;
 }
 
-export const _internal = { dirname };

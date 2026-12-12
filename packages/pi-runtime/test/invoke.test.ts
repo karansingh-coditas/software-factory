@@ -108,6 +108,15 @@ describe("invokeAgent (end-to-end against a scripted model)", () => {
     expect(textOf(mock.requests[1]!.body.messages.at(-1)!.content)).toMatch(/Call submit_result now/);
   });
 
+  it("does not start a session when the signal is already aborted", async () => {
+    const { root, ws } = makeHostileWorkspace();
+    mock = await startMockLlm(() => ({ text: "should never be called" }));
+    const rt = await runtimeFor(mock, join(root, "home"));
+    const out = await invokeAgent(rt, spec, { prompt: "Do the task.", workspaceDir: ws, signal: AbortSignal.abort() });
+    expect(out).toMatchObject({ ok: false, reason: "aborted" });
+    expect(mock.requests).toHaveLength(0);
+  });
+
   it("reports provider errors immediately instead of re-asking", async () => {
     const { root, ws } = makeHostileWorkspace();
     mock = await startMockLlm(() => ({ httpStatus: 400, error: 'Invalid JSON payload received. Unknown name "store": Cannot find field.' }));

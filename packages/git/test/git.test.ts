@@ -11,7 +11,6 @@ import {
   restoreWorkspace,
   snapshotWorkspace,
   cloneRepo,
-  commitStaged,
   createWorkingBranch,
   factoryBranchName,
   git,
@@ -94,20 +93,6 @@ describe("git service", () => {
     await restoreWorkspace(ws, head);
     expect((await git(ws, ["status", "--porcelain"])).stdout.trim()).toBe("");
     await expect(snapshotWorkspace(ws, "run1", "../evil", head, ID)).rejects.toThrow(/Invalid snapshot label/);
-  });
-
-  it("commits only on factory branches and leaves repo config untouched", async () => {
-    const { ws } = await repo();
-    writeFileSync(join(ws, "b.txt"), "b\n");
-    await stageAndDiff(ws);
-    await expect(commitStaged(ws, "x", ID, "main")).rejects.toThrow(/not a factory working branch/);
-
-    await createWorkingBranch(ws, "factory/feat-b-000001", "main");
-    const { files } = await stageAndDiff(ws);
-    expect(files).toEqual([{ status: "A", path: "b.txt" }]);
-    const sha = await commitStaged(ws, "feat: add b\n\nbody", ID, "main");
-    expect((await git(ws, ["log", "-1", "--format=%H %an %s"])).stdout.trim()).toBe(`${sha} T feat: add b`);
-    expect((await git(ws, ["config", "--local", "--get", "user.name"], { allowFailure: true })).code).not.toBe(0);
   });
 
   it("lists branches without cloning, default first, and checks a chosen one out", async () => {

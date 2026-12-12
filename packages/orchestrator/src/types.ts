@@ -212,21 +212,3 @@ export function newRunId(now = new Date()): string {
 
 /** Character budget for the context pack: ~35 % of the context window at ~3.5 chars/token. */
 export const contextBudgetChars = (contextWindow: number) => Math.floor(contextWindow * 0.35 * 3.5);
-
-const COMMIT_TYPE: Record<string, string> = { bugfix: "fix", feature: "feat", refactor: "refactor", chore: "chore", docs: "docs", new_project: "feat" };
-
-export function buildCommitMessage(brief: TaskBrief, runId: string, extra: { units?: UnitOutcome[]; reviewNotes?: ReviewFinding[] } = {}): string {
-  const type = COMMIT_TYPE[brief.taskType] ?? "chore";
-  let summary = brief.summary.trim().replace(/\.$/, "");
-  summary = summary.charAt(0).toLowerCase() + summary.slice(1);
-  const max = 72 - type.length - 2;
-  const subject = `${type}: ${summary.length > max ? `${summary.slice(0, max - 1).trimEnd()}…` : summary}`;
-  const parts = [subject, brief.requirements.map((r) => `- ${r.text}`).join("\n")];
-  const done = extra.units?.filter((u) => u.status === "done") ?? [];
-  if (done.length > 1) parts.push(`Units:\n${done.map((u) => `- ${u.unitId} ${u.title}`).join("\n")}`);
-  if (extra.reviewNotes?.length) {
-    parts.push(`Review notes (accepted):\n${extra.reviewNotes.map((f) => `- [${f.severity}] ${f.file ? `${f.file}: ` : ""}${f.problem}`).join("\n")}`);
-  }
-  parts.push(`Factory-Run: ${runId}`);
-  return `${parts.join("\n\n")}\n`;
-}

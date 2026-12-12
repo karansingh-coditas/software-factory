@@ -135,6 +135,10 @@ export async function invokeAgent<S extends TSchema>(
   opts: InvokeOptions = {},
 ): Promise<AgentOutcome<Static<S>>> {
   const started = Date.now();
+  // Cancelled (or interrupted) before the session exists: an abort listener added later would never fire.
+  if (input.signal?.aborted) {
+    return { ok: false, reason: "aborted", usage: { inputTokens: 0, outputTokens: 0, toolCalls: 0, durationMs: 0, invalidSubmissions: 0, reasks: 0, costUsd: 0 } };
+  }
   const emit = opts.onEvent ?? (() => {});
   const { tool: submitTool, capture } = createSubmitTool(spec.outputSchema, {
     description: spec.submitDescription,
@@ -254,6 +258,7 @@ export async function invokeAgent<S extends TSchema>(
   });
   const onAbort = () => void session.abort();
   input.signal?.addEventListener("abort", onAbort, { once: true });
+  if (input.signal?.aborted) onAbort(); // aborted during session setup
   const detachSteering = input.steering?.attach((text) => {
     if (steerQueued.includes(text)) return;
     steerQueued.push(text);

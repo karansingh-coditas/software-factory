@@ -30,6 +30,8 @@ export interface CommandResult {
   command: string;
   exitCode: number | null;
   timedOut: boolean;
+  /** Stopped because the caller's signal aborted (run cancelled or agent interrupted). */
+  aborted?: boolean;
   durationMs: number;
   /** Last part of combined output, redacted. */
   outputTail: string;
@@ -63,11 +65,15 @@ export interface RunOptions {
   toolDir?: string;
   /** "install" may use the network inside a container; "check" never does. */
   phase?: Phase;
+  /** Aborting kills the command's process tree; the result then has `aborted: true`. */
+  signal?: AbortSignal;
 }
 
 export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<CommandResult> {
   const started = Date.now();
   const tailMax = opts.tailChars ?? 6000;
+  const skipped = (): CommandResult => ({ id: cmd.id ?? cmd.kind, kind: cmd.kind, command: cmd.command, exitCode: null, timedOut: false, aborted: true, durationMs: 0, outputTail: "" });
+  if (opts.signal?.aborted) return Promise.resolve(skipped());
   return new Promise((resolve) => {
     const phase: Phase = opts.phase ?? (cmd.kind === "install" ? "install" : "check");
     const prepared = opts.sandbox?.prepare(cmd, { workspace: opts.cwd, toolDir: opts.toolDir ?? join(opts.cwd, "..", "tools"), phase });
@@ -96,8 +102,16 @@ export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<Comm
       prepared?.onTimeout?.();
       if (child.pid) killTree(child.pid);
     }, opts.timeoutMs);
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      prepared?.onTimeout?.();
+      if (child.pid) killTree(child.pid);
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
     const finish = (exitCode: number | null) => {
       clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
       log?.end();
       const tests = cmd.kind === "test" ? parseTestCounts(tail) : undefined;
       resolve({
@@ -106,6 +120,7 @@ export function runCommand(cmd: RunnableCommand, opts: RunOptions): Promise<Comm
         command: cmd.command,
         exitCode,
         timedOut,
+        ...(aborted ? { aborted } : {}),
         durationMs: Date.now() - started,
         outputTail: redact(tail.slice(-tailMax), opts.knownSecrets ?? []),
         ...(opts.logPath ? { logPath: opts.logPath } : {}),
@@ -131,6 +146,7 @@ export async function runChecks(commands: DiscoveredCommand[], opts: Omit<RunOpt
   // Every project's checks, grouped by kind so builds run before tests.
   const sorted = commands.filter((c) => c.kind !== "install").sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.id.localeCompare(b.id));
   for (const cmd of sorted) {
+    if (opts.signal?.aborted) break;
     const logName = `${opts.label}-${cmd.id.replace(/[^\w.-]+/g, "_")}.log`;
     results.push(await runCommand(cmd, { ...opts, ...(opts.logDir ? { logPath: join(opts.logDir, logName) } : {}) }));
   }

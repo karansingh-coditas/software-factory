@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { git } from "@factory/git";
 import type { FactoryConfig } from "@factory/config";
 import { audit, homeOfRunDir } from "./audit.ts";
-import { credentialFor } from "./credentials.ts";
+import { tokenFor } from "./credentials.ts";
 import { saveRunState, type RunState } from "./state.ts";
 import type { RunResult } from "./types.ts";
 
@@ -60,9 +60,9 @@ function readJson<T>(file: string): T | undefined {
 }
 
 /** Stored token for the repository behind a remote URL (ssh remotes are looked up by their https URL). */
-export function githubTokenFor(config: Pick<FactoryConfig, "homeDir" | "secretKey">, remoteUrl: string | null | undefined): string | undefined {
+export function githubTokenFor(config: Pick<FactoryConfig, "homeDir" | "secretKey" | "git">, remoteUrl: string | null | undefined): string | undefined {
   const repo = parseGitHubRemote(remoteUrl);
-  return repo ? credentialFor(config, httpsUrlOf(repo))?.token : undefined;
+  return repo ? tokenFor(config, httpsUrlOf(repo)) : undefined;
 }
 
 export async function pullRequestContent(state: RunState): Promise<{ title: string; body: string }> {

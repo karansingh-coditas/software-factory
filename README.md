@@ -49,6 +49,11 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   - *Failures* — retry with guidance. Running runs can be cancelled (stops at the next stage boundary).
 - **Archive** finished runs to keep the list focused: per run (the *Archive* button) or in bulk (*Archive N finished runs* sweeps pushed, failed, cancelled, no-change and blocked runs, never ones waiting for you). Archived runs keep all their data, stay viewable under the sidebar's *Archive* tab, and can be restored. CLI: `factory archive <run>`, `factory unarchive <run>`, `factory runs --archived`. Archiving hides; it does not free disk space.
 - **Delete** archived runs to free disk space: *Delete permanently* on an archived run's page, or *Delete N archived runs* in the Archive tab. Only archived runs can be deleted, and it removes the whole run folder (workspace, diff, logs, commit plan); the audit log keeps a `run.delete` entry. CLI: `factory delete <run>` or `factory delete --all-archived` (asks you to type `delete`; `--yes` skips the prompt).
+- **Private repositories** work even when this machine's git is not signed in. Put access in `.env` (see `.env.example`):
+  - **HTTPS URL:** `FACTORY_GIT_TOKEN`, a GitHub or GitLab personal access token. It is sent only to the hosts in `FACTORY_GIT_TOKEN_HOSTS` (default `github.com`).
+  - **SSH URL** (`git@github.com:org/repo.git`): `FACTORY_GIT_SSH_KEY`, a key without a passphrase. The factory uses only that key, never prompts, and checks host keys against `FACTORY_GIT_SSH_KNOWN_HOSTS` or, by default, its own known_hosts (trusted on first use).
+
+  These settings apply to clone, the branch picker, push and pull requests. Secrets never enter remote URLs, `.git/config` or logs. A token stored with `factory credentials add` takes precedence for its URLs.
 - **Local-only security** until Phase 6: the server listens on 127.0.0.1, rejects foreign `Host` headers (DNS rebinding), and every API call needs a per-process session token that is injected into the page.
 
 Developing the UI without an LLM: `npm run web:demo` starts the server with a scripted model and runs in every state; `tsx apps/server/dev/ui-journey.ts <demo-home> <out-dir>` drives the full journey in headless Chrome and screenshots each step. `npm run web:dev` serves the UI with hot reload against a running `factory serve`.

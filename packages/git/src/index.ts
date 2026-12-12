@@ -5,9 +5,9 @@
  * pushing arrives in P4 behind an approval token and the pre-push guard.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export class GitError extends Error {
   constructor(message: string, public readonly args: string[], public readonly stderr: string) {
@@ -21,9 +21,43 @@ export const PROTECTED_BRANCH_PATTERNS = [/^main$/, /^master$/, /^develop$/, /^r
 export const FACTORY_BRANCH_PREFIX = "factory/";
 
 /** A token for one clone/push. Never written anywhere: it reaches git only through the child's environment. */
-export interface GitAuth {
+export interface TokenAuth {
   username: string;
   token: string;
+}
+
+/** An SSH private key for git@host:… / ssh:// remotes, used instead of the host's ssh config and agent. */
+export interface SshAuth {
+  ssh: {
+    keyPath: string;
+    /** known_hosts file the host key is checked against. */
+    knownHostsFile: string;
+    /** true: the host must already be in knownHostsFile; false: trust and record its key on first use. */
+    strict: boolean;
+  };
+}
+
+export type GitAuth = TokenAuth | SshAuth;
+
+export const isTokenAuth = (a: GitAuth | undefined): a is TokenAuth => !!a && "token" in a;
+
+/** `git@host:path` or `ssh://…`: remotes reached over SSH. */
+export const isSshUrl = (url: string): boolean => /^ssh:\/\//i.test(url) || /^[\w.-]+@[\w.-]+:(?!\/\/)/.test(url);
+
+/**
+ * GIT_SSH_COMMAND for a key: only that key (no agent identities, no prompts), host keys checked against
+ * the given known_hosts. git runs it through a shell, so paths are quoted (and use / on Windows).
+ */
+export function sshCommand(auth: SshAuth["ssh"]): string {
+  const q = (p: string) => `"${p.replace(/\\/g, "/")}"`;
+  return [
+    "ssh", "-i", q(auth.keyPath),
+    "-o", "IdentitiesOnly=yes",
+    "-o", "IdentityAgent=none",
+    "-o", "BatchMode=yes",
+    "-o", `UserKnownHostsFile=${q(auth.knownHostsFile)}`,
+    "-o", `StrictHostKeyChecking=${auth.strict ? "yes" : "accept-new"}`,
+  ].join(" ");
 }
 
 /**
@@ -41,11 +75,16 @@ export function authConfigArgs(): string[] {
 /** `input`: text written to git's stdin (e.g. paths for `--stdin-paths`). */
 export function git(cwd: string, args: string[], opts: { allowFailure?: boolean; auth?: GitAuth; input?: string; signal?: AbortSignal } = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
-  if (opts.auth) {
-    env.FACTORY_GIT_USERNAME = opts.auth.username;
-    env.FACTORY_GIT_TOKEN = opts.auth.token;
+  const tokenAuth = isTokenAuth(opts.auth) ? opts.auth : undefined;
+  if (tokenAuth) {
+    env.FACTORY_GIT_USERNAME = tokenAuth.username;
+    env.FACTORY_GIT_TOKEN = tokenAuth.token;
+  } else if (opts.auth && "ssh" in opts.auth) {
+    // ssh does not create the folder of a first-use known_hosts file.
+    if (!opts.auth.ssh.strict) mkdirSync(dirname(opts.auth.ssh.knownHostsFile), { recursive: true });
+    env.GIT_SSH_COMMAND = sshCommand(opts.auth.ssh);
   }
-  const fullArgs = opts.auth ? [...authConfigArgs(), ...args] : args;
+  const fullArgs = tokenAuth ? [...authConfigArgs(), ...args] : args;
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
@@ -61,12 +100,12 @@ export function git(cwd: string, args: string[], opts: { allowFailure?: boolean;
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0;
         // Defence in depth: a token must never surface in an error message or log.
-        if (opts.auth) {
-          stdout = stdout.split(opts.auth.token).join("***");
-          stderr = stderr.split(opts.auth.token).join("***");
+        if (tokenAuth) {
+          stdout = stdout.split(tokenAuth.token).join("***");
+          stderr = stderr.split(tokenAuth.token).join("***");
         }
         if (err && !opts.allowFailure) {
-          const msg = opts.auth ? (err.message.split(opts.auth.token).join("***")) : err.message;
+          const msg = tokenAuth ? (err.message.split(tokenAuth.token).join("***")) : err.message;
           reject(new GitError(`git ${args[0]} failed: ${stderr.trim() || msg}`, args, stderr));
           return;
         }
@@ -88,9 +127,19 @@ export function assertSafeSource(source: string): void {
   if (/^ext::/i.test(source)) throw new GitError("The ext:: transport is not allowed", [], "");
 }
 
+/**
+ * Secrets never go in a repository URL (they would land in .git/config, logs and run files). An SSH user
+ * name (ssh://git@host/…) is not a secret; a password, or any user part in an http(s) URL, is refused.
+ */
+export function assertNoUrlCredentials(source: string): void {
+  if (/^https?:\/\/[^/]*@/i.test(source) || /^[a-z][a-z0-9+.-]*:\/\/[^/@]*:[^/@]*@/i.test(source)) {
+    throw new GitError("Do not put credentials in the repository URL; set FACTORY_GIT_TOKEN (or FACTORY_GIT_SSH_KEY) in .env, or store a token with `factory credentials add`.", [], "");
+  }
+}
+
 export async function cloneRepo(source: string, dest: string, auth?: GitAuth, signal?: AbortSignal): Promise<void> {
   assertSafeSource(source);
-  if (/^[a-z]+:\/\/[^/]*@/i.test(source)) throw new GitError("Do not put credentials in the repository URL; store them with `factory credentials add`.", [], "");
+  assertNoUrlCredentials(source);
   // core.autocrlf=false: the workspace holds the repository's exact bytes on every OS, so diffs, snapshots
   // and agent edits never pick up host-dependent line-ending conversions (.gitattributes still applies).
   await git(process.cwd(), ["clone", "--no-recurse-submodules", "-c", "core.autocrlf=false", "--", source, dest], { ...(auth ? { auth } : {}), ...(signal ? { signal } : {}) });
@@ -113,7 +162,7 @@ export interface RemoteBranches {
 /** Branches of a URL or local path without cloning it (`git ls-remote`): fast, and runs none of its code. */
 export async function listRemoteBranches(source: string, auth?: GitAuth): Promise<RemoteBranches> {
   assertSafeSource(source);
-  if (/^[a-z]+:\/\/[^/]*@/i.test(source)) throw new GitError("Do not put credentials in the repository URL; store them with `factory credentials add`.", [], "");
+  assertNoUrlCredentials(source);
   const { stdout } = await git(process.cwd(), ["ls-remote", "--symref", "--", source, "HEAD", "refs/heads/*"], auth ? { auth } : {});
   let defaultBranch: string | null = null;
   const names: string[] = [];

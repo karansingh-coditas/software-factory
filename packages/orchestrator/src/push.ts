@@ -115,7 +115,7 @@ export async function pushRun(state: RunState, token: string, now = new Date(), 
     saveRunState(next);
     return { state: next, output: "remote already up to date" };
   }
-  if (auth) audit(home, { action: "credential.use", runId: state.runId, detail: { for: "push", username: auth.username } });
+  if (auth) audit(home, { action: "credential.use", runId: state.runId, detail: { for: "push", ...("ssh" in auth ? { method: "ssh-key" } : { username: auth.username }) } });
   const output = await pushBranchUnguarded(state.workspaceDir, state.remote.name, state.branch, state.defaultBranch, auth);
   const remoteHead = await remoteBranchHead(state.workspaceDir, state.remote.name, state.branch, auth);
   if (remoteHead !== state.commits?.at(-1)) throw new Error(`Push reported success but the remote ${state.branch} is ${remoteHead}`);

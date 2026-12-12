@@ -192,7 +192,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     result.sandbox = choice.sandbox.kind;
     emit({ type: choice.sandbox.kind === "container" ? "info" : "warn", message: `repository scripts run in: ${choice.sandbox.describe}; source ${choice.trusted ? "trusted" : "untrusted"} (${choice.trustReason})` });
     const cloneAuth = credentialFor(opts.rt.config, opts.source);
-    if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", username: cloneAuth.username } });
+    if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", ...("ssh" in cloneAuth ? { method: "ssh-key" } : { username: cloneAuth.username }) } });
     await cloneRepo(opts.source, ws, cloneAuth, opts.signal);
     if (opts.baseBranch) await checkoutBranch(ws, opts.baseBranch);
     const gitState = await inspectRepo(ws);

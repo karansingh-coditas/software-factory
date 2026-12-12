@@ -1,4 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 import { parse } from "dotenv";
 
 /** Supported Pi API compatibility modes for a custom provider. */
@@ -64,6 +66,26 @@ export interface SecurityConfig {
   trustedSources: string[];
 }
 
+/**
+ * Git access for private repositories when the host's own git is not signed in. Either (or both):
+ * an HTTPS token (GitHub/GitLab personal access token) or an SSH private key. Memory only, like the LLM key.
+ */
+export interface GitConfig {
+  /** HTTPS token (FACTORY_GIT_TOKEN), sent only to `tokenHosts`. */
+  token?: string;
+  /** Username paired with the token (FACTORY_GIT_USERNAME; default "x-access-token", which GitHub accepts). */
+  username: string;
+  /** Hosts the token may be sent to (FACTORY_GIT_TOKEN_HOSTS; default github.com). Lower-case. */
+  tokenHosts: string[];
+  /** Absolute path of the SSH private key for git@host:… / ssh:// remotes (FACTORY_GIT_SSH_KEY). */
+  sshKey?: string;
+  /**
+   * known_hosts file to verify SSH hosts against (FACTORY_GIT_SSH_KNOWN_HOSTS): hosts must already be in it.
+   * Unset: the factory keeps its own known_hosts and trusts a host's key on first use.
+   */
+  sshKnownHosts?: string;
+}
+
 export interface FactoryConfig {
   llm: LlmConfig;
   security: SecurityConfig;
@@ -83,6 +105,8 @@ export interface FactoryConfig {
   homeDir: string;
   /** Encrypts stored Git credentials (FACTORY_SECRET_KEY). Memory only, like the LLM key. */
   secretKey?: string;
+  /** Token / SSH key for private repositories, from .env (absent when neither is set). */
+  git?: GitConfig;
 }
 
 export const DEFAULT_SANDBOX_IMAGES: Record<string, string> = {
@@ -122,6 +146,37 @@ function loadSecurity(env: Record<string, string>, problems: string[]): Security
     untrusted,
     trustedSources: (env.FACTORY_TRUSTED_SOURCES ?? "").split(/[;,]/).map((s) => s.trim()).filter(Boolean),
   };
+}
+
+/** `~/x`, relative (to the .env's folder) or absolute → absolute. */
+function expandPath(p: string, cwd: string): string {
+  const home = p === "~" || p.startsWith("~/") || p.startsWith("~\\") ? homedir() + p.slice(1) : p;
+  return isAbsolute(home) ? home : resolve(cwd, home);
+}
+
+function loadGit(env: Record<string, string>, cwd: string, problems: string[]): GitConfig | undefined {
+  const token = env.FACTORY_GIT_TOKEN?.trim();
+  const rawKey = env.FACTORY_GIT_SSH_KEY?.trim();
+  if (!token && !rawKey) return undefined;
+  const tokenHosts = (env.FACTORY_GIT_TOKEN_HOSTS?.trim() || "github.com").split(/[;,\s]+/).map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (tokenHosts.some((h) => !/^[a-z0-9.-]+(:\d+)?$/.test(h))) problems.push("FACTORY_GIT_TOKEN_HOSTS must be host names, e.g. github.com,gitlab.example.com");
+  const username = env.FACTORY_GIT_USERNAME?.trim() || "x-access-token";
+  const git: GitConfig = { username, tokenHosts, ...(token ? { token } : {}) };
+  if (rawKey) {
+    const sshKey = expandPath(rawKey, cwd);
+    if (!existsSync(sshKey)) problems.push(`FACTORY_GIT_SSH_KEY: no file at ${sshKey}`);
+    // The path ends up inside GIT_SSH_COMMAND, which git runs through a shell.
+    if (/["$`]/.test(sshKey)) problems.push("FACTORY_GIT_SSH_KEY must not contain \", $ or ` characters");
+    git.sshKey = sshKey;
+    const rawKnown = env.FACTORY_GIT_SSH_KNOWN_HOSTS?.trim();
+    if (rawKnown) {
+      const known = expandPath(rawKnown, cwd);
+      if (!existsSync(known)) problems.push(`FACTORY_GIT_SSH_KNOWN_HOSTS: no file at ${known}`);
+      if (/["$`]/.test(known)) problems.push("FACTORY_GIT_SSH_KNOWN_HOSTS must not contain \", $ or ` characters");
+      git.sshKnownHosts = known;
+    }
+  }
+  return git;
 }
 
 export class ConfigError extends Error {
@@ -251,6 +306,7 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
     ...(env.FACTORY_TEAM?.trim() ? { team: env.FACTORY_TEAM.trim() } : {}),
   };
   const security = loadSecurity(env, problems);
+  const git = loadGit(env, cwd, problems);
 
   if (problems.length) throw new ConfigError(problems);
 
@@ -283,5 +339,6 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
     mcpConfigPath: env.FACTORY_MCP_CONFIG?.trim() || `${env.FACTORY_HOME?.trim() || `${cwd}/.factory`}/mcp.json`,
     envVars: Object.fromEntries(Object.entries(env).filter(([k]) => k !== "LLM_API_KEY" && k !== "FACTORY_SECRET_KEY")),
     ...(env.FACTORY_SECRET_KEY?.trim() ? { secretKey: env.FACTORY_SECRET_KEY.trim() } : {}),
+    ...(git ? { git } : {}),
   };
 }

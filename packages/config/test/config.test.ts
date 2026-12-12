@@ -102,3 +102,26 @@ describe("Pi config generation", () => {
     expect(ids).toEqual(["qwen2.5-coder-32b", "m2"]);
   });
 });
+
+describe("git access for private repositories", () => {
+  it("is absent unless a token or SSH key is set", () => {
+    expect(loadConfig(baseEnv).git).toBeUndefined();
+  });
+
+  it("reads a token with GitHub defaults, and custom hosts", () => {
+    expect(loadConfig({ ...baseEnv, FACTORY_GIT_TOKEN: " ghp_abc " }).git).toEqual({ token: "ghp_abc", username: "x-access-token", tokenHosts: ["github.com"] });
+    const git = loadConfig({ ...baseEnv, FACTORY_GIT_TOKEN: "t", FACTORY_GIT_USERNAME: "oauth2", FACTORY_GIT_TOKEN_HOSTS: "GitLab.example.com, github.com" }).git;
+    expect(git).toMatchObject({ username: "oauth2", tokenHosts: ["gitlab.example.com", "github.com"] });
+    expect(() => loadConfig({ ...baseEnv, FACTORY_GIT_TOKEN: "t", FACTORY_GIT_TOKEN_HOSTS: "https://github.com/" })).toThrow(/FACTORY_GIT_TOKEN_HOSTS/);
+  });
+
+  it("resolves the SSH key (relative to the .env folder) and checks that it exists", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sf-ssh-"));
+    writeFileSync(join(dir, "id_test"), "key");
+    writeFileSync(join(dir, "known"), "");
+    const git = loadConfig({ ...baseEnv, FACTORY_GIT_SSH_KEY: "id_test", FACTORY_GIT_SSH_KNOWN_HOSTS: join(dir, "known") }, dir).git;
+    expect(git).toMatchObject({ sshKey: join(dir, "id_test"), sshKnownHosts: join(dir, "known") });
+    expect(git?.token).toBeUndefined();
+    expect(() => loadConfig({ ...baseEnv, FACTORY_GIT_SSH_KEY: "missing_key" }, dir)).toThrow(/FACTORY_GIT_SSH_KEY: no file/);
+  });
+});

@@ -158,7 +158,7 @@ export async function cmdPush(homeDir: string, runRef: string | undefined, confi
   // The human confirmation becomes a single-use approval token that the deterministic guard verifies.
   const token = grantPushApproval(state, `${userInfo().username} (cli)`);
   const auth = config ? credentialFor(config, state.remote.url) : undefined;
-  if (auth) console.log(`Using the stored credential for this remote (user ${auth.username}).`);
+  if (auth) console.log("ssh" in auth ? "Using the SSH key from FACTORY_GIT_SSH_KEY for this remote." : `Using the configured token for this remote (user ${auth.username}).`);
   const { output } = await pushRun(state, token, new Date(), auth);
   console.log(`🚀 Pushed ${state.branch} to ${state.remote.name}.`);
   if (output) console.log(output.split("\n").map((l) => `   ${l}`).join("\n"));

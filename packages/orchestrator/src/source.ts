@@ -26,7 +26,7 @@ export function sourceName(source: string): { name: string; owner?: string } {
   return owner ? { name, owner } : { name };
 }
 
-export async function inspectSource(config: Pick<FactoryConfig, "homeDir" | "secretKey">, source: string): Promise<SourceInfo> {
+export async function inspectSource(config: Pick<FactoryConfig, "homeDir" | "secretKey" | "git">, source: string): Promise<SourceInfo> {
   const auth = credentialFor(config, source);
   const { defaultBranch, branches } = await listRemoteBranches(source, auth);
   return { source, ...sourceName(source), defaultBranch, branches, empty: branches.length === 0 };

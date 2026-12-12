@@ -50,6 +50,7 @@ describe("idle heartbeat", { timeout: 60_000 }, () => {
     expect(beats[0]!.body).toEqual({
       type: "heartbeat",
       stage: "preflight",
+      stages: expect.arrayContaining(["preflight", "prepare", "implement", "commit"]),
       status: "waiting_on_human",
       now: "Software factory is idle, waiting for a project",
       tests: { passed: 0, failed: 0 },

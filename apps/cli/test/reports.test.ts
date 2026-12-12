@@ -98,7 +98,8 @@ describe("factory floor heartbeats", { timeout: 120_000 }, () => {
     expect(sent[0]!.auth).toBe(`Bearer ${TOKEN}`);
     const beat = sent[0]!.beat;
     expect(beat).toMatchObject({ type: "heartbeat", status: "done", human_interventions: 0 });
-    expect(typeof beat.stage).toBe("string");
+    expect(beat.stages[0]).toBe("preflight");
+    expect(beat.stages).toContain(beat.stage); // the floor only accepts a stage it was told about
     expect(beat.now).toMatch(/^Run committed/);
     expect(beat.tests.failed).toBe(0);
     expect(beat.tests.passed).toBeGreaterThan(0);
@@ -114,7 +115,7 @@ describe("factory floor heartbeats", { timeout: 120_000 }, () => {
   });
 
   it("reports a rejected or unreachable endpoint without throwing, and never echoes the token", async () => {
-    const beat: Heartbeat = { type: "heartbeat", stage: "implement", status: "working", now: "x", tests: { passed: 1, failed: 0 }, human_interventions: 0, usage: { by_model: [] } };
+    const beat: Heartbeat = { type: "heartbeat", stage: "implement", stages: ["implement"], status: "working", now: "x", tests: { passed: 1, failed: 0 }, human_interventions: 0, usage: { by_model: [] } };
     const cfg = { url: "https://floor.example.com/v1/events", token: TOKEN };
     const rejected = await sendHeartbeat(cfg, beat, { fetchImpl: (async () => new Response(`bad token ${TOKEN}`, { status: 401 })) as typeof fetch });
     expect(rejected).toMatchObject({ ok: false, status: 401 });

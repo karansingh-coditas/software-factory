@@ -30,8 +30,10 @@ export interface StatusReport {
 /** What the factory floor (FACTORY_FLOOR_URL) receives with every status report. */
 export interface Heartbeat {
   type: "heartbeat";
-  /** The run's current stage (implement, validate, review, ...). */
+  /** The run's current stage (implement, validate, review, ...); preflight while no run is active. One of `stages`. */
   stage: string;
+  /** Every stage a heartbeat can report, in pipeline order: the floor only accepts a stage it was told about. */
+  stages: string[];
   /**
    * The factory floor's vocabulary: working while the run works; at the end done (committed, pushed or
    * cancelled), waiting_on_human (your approval or answers) or blocked (failed). With no run active the
@@ -73,6 +75,9 @@ const STATION: Record<Stage, string> = {
   commit: "commit",
   learn: "learn",
 };
+
+/** The stages heartbeats declare to the factory floor: preflight (idle), then the run's stages in pipeline order. */
+export const PIPELINE_STAGES: readonly string[] = ["preflight", ...Object.keys(STATION)];
 
 /** Team name from config, else the repository's name (last path or URL segment, without .git). */
 export function teamName(configured: string | undefined, source: string): string {
@@ -233,6 +238,7 @@ export function buildHeartbeat(ctx: RunContext, state: ReportState, final?: RunR
   return {
     type: "heartbeat",
     stage: ctx.currentStage,
+    stages: [...PIPELINE_STAGES],
     status: final ? (FINAL_STATUS[final.status] ?? "blocked") : "working",
     now,
     tests: state.testTotals(),
@@ -246,6 +252,7 @@ export function idleHeartbeat(): Heartbeat {
   return {
     type: "heartbeat",
     stage: "preflight",
+    stages: [...PIPELINE_STAGES],
     status: "waiting_on_human",
     now: "Software factory is idle, waiting for a project",
     tests: { passed: 0, failed: 0 },

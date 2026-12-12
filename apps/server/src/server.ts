@@ -28,6 +28,7 @@ import {
   loadRunState,
   mergeIntoNext,
   pushRun,
+  pushTargetBranch,
   credentialFor,
   computeStats,
   createPullRequest,
@@ -307,10 +308,15 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       case "POST /runs/:id/push": {
         const body = await readBody(req);
         const state = loadRunState(runDirOf(id));
-        // The typed branch name is the human confirmation; it becomes a single-use approval token.
-        if (str(body.confirmBranch, "confirmBranch") !== state.branch) throw new HttpError(400, "The branch name you typed does not match");
-        const approval = grantPushApproval(state, WEB_ACTOR());
-        const { output } = await pushRun(state, approval, new Date(), credentialFor(manager.config, state.remote.url));
+        const target = body.target === undefined ? "branch" : body.target;
+        if (target !== "branch" && target !== "base") throw new HttpError(400, 'target must be "branch" or "base"');
+        // The typed branch name (the one that will change on the remote) is the human confirmation; it
+        // becomes a single-use approval token for exactly that target.
+        const expected = pushTargetBranch(state, target);
+        if (!expected) throw new HttpError(400, "This run has no base branch to merge into");
+        if (str(body.confirmBranch, "confirmBranch") !== expected) throw new HttpError(400, "The branch name you typed does not match");
+        const approval = grantPushApproval(state, WEB_ACTOR(), new Date(), target);
+        const { output } = await pushRun(state, approval, new Date(), credentialFor(manager.config, state.remote.url), target);
         return send(res, 200, { output, detail: await runDetail(homeDir, id, manager) });
       }
       default:

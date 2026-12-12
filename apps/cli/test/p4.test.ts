@@ -166,6 +166,57 @@ describe("P4: commit plan, approval, guarded push", { timeout: 180_000 }, () => 
     expect(await (await prePushGuard({ ...state, status: "awaiting_approval" }, grantPushApproval(state, "t"))).problems.join("\n")).toMatch(/must be approved first/);
   });
 
+  it("merges into the base branch and pushes it: fast-forward when it has not moved, approval bound to the target", async () => {
+    const { r, source, mainBefore } = await preparedRun();
+    const { state } = await approveCommits(loadRunState(r.runDir));
+    await git(source, ["config", "receive.denyCurrentBranch", "ignore"]); // the fixture remote has main checked out
+    const head = state.commits!.at(-1)!;
+
+    // An approval for pushing the factory branch cannot be used to update main (and vice versa).
+    const branchToken = grantPushApproval(state, "t");
+    expect((await prePushGuard(state, branchToken, new Date(), undefined, "base")).problems.join("\n")).toMatch(/not for merging into the base branch/);
+
+    const { state: pushed } = await pushRun(state, grantPushApproval(state, "t", new Date(), "base"), new Date(), undefined, "base");
+    expect(pushed.pushedTo).toEqual({ target: "base", branch: "main", commit: head, merged: false });
+    expect((await git(source, ["rev-parse", "main"])).stdout.trim()).toBe(head);
+    expect((await git(source, ["rev-parse", `${head}~3`])).stdout.trim()).toBe(mainBefore); // a plain fast-forward
+    expect((await git(source, ["rev-parse", "--verify", "-q", `refs/heads/${state.branch}`], { allowFailure: true })).stdout.trim()).toBe(""); // factory branch not pushed
+  });
+
+  it("merges into a base branch that moved since the run started only when it merges cleanly", async () => {
+    // Moved, no conflict: a merge commit on top of the new main.
+    {
+      const { r, source } = await preparedRun();
+      const { state } = await approveCommits(loadRunState(r.runDir));
+      await git(source, ["config", "receive.denyCurrentBranch", "ignore"]);
+      writeFileSync(join(source, "CHANGELOG.md"), "someone else's change\n");
+      await git(source, ["add", "CHANGELOG.md"]);
+      await git(source, ["-c", "user.name=Other", "-c", "user.email=o@x", "commit", "-q", "-m", "docs: changelog"]);
+      const moved = (await git(source, ["rev-parse", "main"])).stdout.trim();
+
+      const { state: pushed } = await pushRun(state, grantPushApproval(state, "t", new Date(), "base"), new Date(), undefined, "base");
+      expect(pushed.pushedTo).toMatchObject({ target: "base", branch: "main", merged: true });
+      const main = (await git(source, ["rev-parse", "main"])).stdout.trim();
+      expect((await git(source, ["log", "-1", "--format=%P", main])).stdout.trim()).toBe(`${moved} ${state.commits!.at(-1)}`);
+      expect((await git(source, ["log", "-1", "--format=%s", main])).stdout.trim()).toBe(`Merge ${state.branch} into main`);
+      expect(await fileAt(source, main, "CHANGELOG.md")).toBe("someone else's change\n");
+      expect(await fileAt(source, main, "src/util/format.js")).toContain("const sign = n < 0");
+    }
+    // Moved with a conflict: refused, nothing pushed.
+    {
+      const { r, source } = await preparedRun();
+      const { state } = await approveCommits(loadRunState(r.runDir));
+      await git(source, ["config", "receive.denyCurrentBranch", "ignore"]);
+      writeFileSync(join(source, "src", "util", "format.js"), "export const pct = () => 'theirs';\n");
+      await git(source, ["add", "-A"]);
+      await git(source, ["-c", "user.name=Other", "-c", "user.email=o@x", "commit", "-q", "-m", "feat: their format"]);
+      const moved = (await git(source, ["rev-parse", "main"])).stdout.trim();
+
+      await expect(pushRun(state, grantPushApproval(state, "t", new Date(), "base"), new Date(), undefined, "base")).rejects.toThrow(/conflicts with this change \(src\/util\/format\.js\)/);
+      expect((await git(source, ["rev-parse", "main"])).stdout.trim()).toBe(moved);
+    }
+  });
+
   it("validates edited plans: adjacent merges are fine, reordering and tampering are not", async () => {
     const { r } = await preparedRun();
     const state = loadRunState(r.runDir);

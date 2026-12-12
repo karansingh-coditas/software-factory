@@ -45,6 +45,8 @@ export interface RunState {
   approvedAt?: string;
   pushedAt?: string;
   pushOutput?: string;
+  /** Where the push went: the factory branch, or the base branch (merged: through a merge commit, because the base had moved). */
+  pushedTo?: { target: "branch" | "base"; branch: string; commit: string; merged: boolean };
   /** Pull request opened for the pushed branch. */
   pullRequest?: import("./pullrequest.ts").PullRequestInfo;
   updatedAt: string;

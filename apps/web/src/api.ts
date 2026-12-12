@@ -62,7 +62,7 @@ export const api = {
   mcpImport: (json: string, name?: string) => call<{ names: string[]; overview: McpOverview }>("POST", "/mcp/import", { json, ...(name ? { name } : {}) }),
   mcpTest: (name: string) => call<McpOverview>("POST", `${srv(name)}/test`),
   mcpLogin: (name: string) => call<{ url?: string; overview: McpOverview }>("POST", `${srv(name)}/login`),
-  push: (id: string, confirmBranch: string) => call<{ output: string; detail: RunDetail }>("POST", `/runs/${id}/push`, { confirmBranch }),
+  push: (id: string, confirmBranch: string, target: "branch" | "base" = "branch") => call<{ output: string; detail: RunDetail }>("POST", `/runs/${id}/push`, { confirmBranch, target }),
 };
 
 export interface StreamEvent {

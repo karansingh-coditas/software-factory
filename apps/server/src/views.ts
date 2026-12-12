@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeTier, TIER_INFO, type HumanQuestion, type Plan, type TaskBrief } from "@factory/core";
 import { git } from "@factory/git";
-import { archiveInfo, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type RunQuestion, type StatusReport, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
+import { archiveInfo, baseBranchOf, changeStatus, parseGitHubRemote, type ChangeRequest, type CommitPlan, type RunQuestion, type StatusReport, type ReviewSummary, type RunMeta, type RunResult, type RunState } from "@factory/orchestrator";
 import type { RunDetail, RunListItem } from "./api.ts";
 import type { RunManager } from "./manager.ts";
 
@@ -104,6 +104,8 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
     ...(state?.escalation ? { escalation: state.escalation } : {}),
     ...(commits ? { commits } : {}),
     ...(state?.pushedAt ? { pushedAt: state.pushedAt } : {}),
+    ...(state?.pushedTo ? { pushedTo: { target: state.pushedTo.target, branch: state.pushedTo.branch, merged: state.pushedTo.merged } } : {}),
+    ...(state && baseBranchOf(state) ? { pushBase: baseBranchOf(state)! } : {}),
     ...(state ? { remoteUrl: state.remote.url } : {}),
     ...(state?.pullRequest ? { pullRequest: { url: state.pullRequest.url, number: state.pullRequest.number, draft: state.pullRequest.draft } } : {}),
     ...(summary?.usage ? { usage: summary.usage } : {}),
@@ -121,7 +123,7 @@ export async function runDetail(homeDir: string, runId: string, manager: RunMana
       editCommits: status === "awaiting_approval" && !!commitPlan,
       approve: status === "awaiting_approval" && !!commitPlan,
       push: status === "committed",
-      pullRequest: status === "pushed" && !state?.pullRequest && !!state?.defaultBranch && !!parseGitHubRemote(state?.remote.url),
+      pullRequest: status === "pushed" && state?.pushedTo?.target !== "base" && !state?.pullRequest && !!state?.defaultBranch && !!parseGitHubRemote(state?.remote.url),
       cancel: running,
       archive: !running && !item.archived,
       unarchive: !!item.archived,

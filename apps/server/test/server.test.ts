@@ -93,8 +93,13 @@ describe("web server API", { timeout: 180_000 }, () => {
     expect(approved.json.commits?.map((c) => c.subject)).toEqual(["fix(strings): trim hyphens in slugify"]);
     expect(approved.json.actions.push).toBe(true);
 
+    expect(approved.json.pushBase).toBe("main");
     const wrong = await api("POST", `/runs/${runId}/push`, { confirmBranch: "main" });
     expect(wrong.status).toBe(400);
+    // Merging into main is confirmed by typing "main", not the factory branch; unknown targets are rejected.
+    expect((await api("POST", `/runs/${runId}/push`, { confirmBranch: approved.json.branch, target: "base" })).status).toBe(400);
+    expect((await api("POST", `/runs/${runId}/push`, { confirmBranch: "main", target: "elsewhere" })).status).toBe(400);
+    expect((await git(source, ["rev-parse", "main"])).stdout.trim()).toBe(mainBefore);
     const pushed = await api<{ detail: RunDetail }>("POST", `/runs/${runId}/push`, { confirmBranch: approved.json.branch });
     expect(pushed.status).toBe(200);
     expect(pushed.json.detail.status).toBe("pushed");

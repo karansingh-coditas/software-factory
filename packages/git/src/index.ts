@@ -386,12 +386,13 @@ export async function buildTree(ws: string, base: string, changes: Map<string, T
   }
 }
 
-export async function commitTree(ws: string, tree: string, parent: string, message: string, identity: CommitIdentity): Promise<string> {
+export async function commitTree(ws: string, tree: string, parent: string | string[], message: string, identity: CommitIdentity): Promise<string> {
+  const parents = (Array.isArray(parent) ? parent : [parent]).flatMap((p) => ["-p", p]);
   const dir = mkdtempSync(join(tmpdir(), "sf-msg-"));
   const msgFile = join(dir, "MSG");
   writeFileSync(msgFile, message.endsWith("\n") ? message : `${message}\n`);
   try {
-    return await out(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit-tree", tree, "-p", parent, "-F", msgFile]);
+    return await out(ws, ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit-tree", tree, ...parents, "-F", msgFile]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -473,5 +474,44 @@ export async function pushBranchUnguarded(ws: string, remote: string, branch: st
   }
   // No --no-verify: the user's own pre-push hooks (e.g. via a global core.hooksPath) still apply.
   const r = await git(ws, ["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`], auth ? { auth } : {});
+  return `${r.stdout}${r.stderr}`.trim();
+}
+
+/**
+ * Fetch a remote branch into a private ref and return its commit (null when the remote has no such
+ * branch). Only that one ref is fetched; local branches are untouched.
+ */
+export async function fetchRemoteBranch(ws: string, remote: string, branch: string, auth?: GitAuth): Promise<string | null> {
+  assertSafeBranchName(branch);
+  const head = await remoteBranchHead(ws, remote, branch, auth);
+  if (!head) return null;
+  await git(ws, ["fetch", "--no-tags", "--no-recurse-submodules", remote, `+refs/heads/${branch}:refs/factory-remote/${branch}`], auth ? { auth } : {});
+  return out(ws, ["rev-parse", "--verify", `refs/factory-remote/${branch}^{commit}`]);
+}
+
+export async function isAncestor(ws: string, ancestor: string, descendant: string): Promise<boolean> {
+  return (await git(ws, ["merge-base", "--is-ancestor", ancestor, descendant], { allowFailure: true })).code === 0;
+}
+
+/**
+ * Merge `theirs` into `ours` as a new merge commit, without touching the working tree, index or any
+ * branch (git merge-tree --write-tree). Returns null when the merge has conflicts.
+ */
+export async function mergeCommits(ws: string, ours: string, theirs: string, message: string, identity: CommitIdentity): Promise<{ commit: string } | { conflicts: string[] }> {
+  const r = await git(ws, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], { allowFailure: true });
+  const [tree, ...rest] = r.stdout.split("\0").filter(Boolean);
+  if (r.code === 1) return { conflicts: rest };
+  if (r.code !== 0 || !tree) throw new GitError(`git merge-tree failed: ${r.stderr.trim()}`, ["merge-tree"], r.stderr);
+  return { commit: await commitTree(ws, tree.trim(), [ours, theirs], message, identity) };
+}
+
+/**
+ * Push one commit to a remote branch by explicit refspec (used to update the run's base branch, e.g.
+ * main). Never forced: the remote rejects anything that is not a fast-forward of what it has.
+ */
+export async function pushCommitToBranch(ws: string, remote: string, commit: string, branch: string, auth?: GitAuth): Promise<string> {
+  assertSafeBranchName(branch);
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new GitError(`Not a commit id: "${commit}"`, [], "");
+  const r = await git(ws, ["push", "--porcelain", remote, `${commit}:refs/heads/${branch}`], auth ? { auth } : {});
   return `${r.stdout}${r.stderr}`.trim();
 }

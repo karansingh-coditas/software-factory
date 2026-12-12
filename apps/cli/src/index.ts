@@ -52,6 +52,7 @@ const USAGE = `Usage:
     factory commits <run> merge <C#>                     merge a commit into the next one
     factory approve <run>                                create the planned commits on the factory branch
     factory push <run> [--confirm <branch>] [--pr [--draft]]   push the branch (asks you to type its name); --pr also opens a PR
+    factory push <run> --to-base [--confirm <base>]          merge into the run's base branch (e.g. main) and push that instead
     factory pr <run> [--draft]                           open a GitHub pull request for a pushed run
 
   Evaluation
@@ -130,6 +131,7 @@ async function main(argv: string[]): Promise<number> {
       since: { type: "string" },
       json: { type: "boolean" },
       pr: { type: "boolean" },
+      "to-base": { type: "boolean" },
       draft: { type: "boolean" },
       port: { type: "string", default: "4317" },
       help: { type: "boolean", short: "h" },
@@ -264,7 +266,7 @@ async function main(argv: string[]): Promise<number> {
     case "approve":
       return cmdApprove(config.homeDir, positionals[1]);
     case "push":
-      return cmdPush(config.homeDir, positionals[1], values.confirm, config, values.pr ? { ...(values.draft ? { draft: true } : {}) } : undefined);
+      return cmdPush(config.homeDir, positionals[1], values.confirm, config, values.pr ? { ...(values.draft ? { draft: true } : {}) } : undefined, values["to-base"] ? "base" : "branch");
     case "pr":
       return cmdPullRequest(config, positionals[1], { ...(values.draft ? { draft: true } : {}) });
     case "credentials":

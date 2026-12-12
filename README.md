@@ -45,7 +45,14 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   - *Blocking questions* (only at triage, when the task cannot be done safely without an answer): pick an option (the recommended one is preselected) or write your own answer; a follow-up run starts with the answers.
   - *Escalations* — accept the change as-is (blocking findings stay recorded in the commit message), or retry with guidance.
   - *Commit plan* — edit subjects/bodies, merge commits, approve.
-  - *Push* — type the branch name to confirm.
+  - *Push* — choose one of two options, then type the name of the branch that will change to confirm:
+    - **Push the factory branch** (`factory/…`), then open a pull request from it.
+    - **Merge into the base branch and push it.** The base branch is the one the run started from, e.g. `main`.
+      - If the base branch hasn't moved on the remote, it fast-forwards to the factory's commits.
+      - If it has moved, the factory adds a merge commit, but only when git merges without conflicts. That merged result isn't re-tested; on a conflict the push is refused.
+      - Only the base branch is pushed.
+
+    CLI: `factory push <run>` or `factory push <run> --to-base`.
   - *Failures* — retry with guidance. Running runs can be cancelled (stops at the next stage boundary).
 - **Archive** finished runs to keep the list focused: per run (the *Archive* button) or in bulk (*Archive N finished runs* sweeps pushed, failed, cancelled, no-change and blocked runs, never ones waiting for you). Archived runs keep all their data, stay viewable under the sidebar's *Archive* tab, and can be restored. CLI: `factory archive <run>`, `factory unarchive <run>`, `factory runs --archived`. Archiving hides; it does not free disk space.
 - **Delete** archived runs to free disk space: *Delete permanently* on an archived run's page, or *Delete N archived runs* in the Archive tab. Only archived runs can be deleted, and it removes the whole run folder (workspace, diff, logs, commit plan); the audit log keeps a `run.delete` entry. CLI: `factory delete <run>` or `factory delete --all-archived` (asks you to type `delete`; `--yes` skips the prompt).
@@ -77,6 +84,9 @@ npm run factory -- runs                                   # list runs and their 
 - **Commit Composer agent** writes messages in the repository's style (Conventional Commits detected from history), with a deterministic fallback. Accepted review findings are recorded in the last commit's body.
 - **Editable plan** — change subjects/bodies, merge adjacent commits. Reordering is refused (later units may depend on earlier ones).
 - **Guarded push** — your confirmation becomes a single-use, 15-minute approval token (only its hash is stored). The pre-push guard then requires: a valid token; a `factory/` branch that is not the default or protected; the remote URL unchanged since clone; exactly the commits this run created, authored by the factory, ending in the reviewed tree; and no different branch of the same name on the remote. One branch, explicit refspec, never force; your own pre-push hooks still run.
+  - *Merge into the base branch* (`--to-base`) runs the same checks. The approval only covers that target.
+  - The factory fetches the remote base branch and pushes one commit to it: the factory's head (fast-forward), or a merge commit built without touching the workspace.
+  - Because the push is never forced, the remote rejects it if the base branch moved again in the meantime. Remote branch protection still applies.
 - Run state persists in `.factory/runs/<id>/state.json`, so approval and push can happen later, from another shell.
 
 ## Phase 3 — planning, work units, review & correction

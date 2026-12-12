@@ -707,8 +707,16 @@ function CommitList({ detail }: { detail: RunDetail }) {
 }
 
 function PushCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unknown>) => Promise<void> }) {
+  const [target, setTarget] = useState<"branch" | "base">("branch");
   const [typed, setTyped] = useState("");
   const { busy, error, run } = useAction();
+  const base = detail.pushBase;
+  // The confirmation is the name of the branch that will change on the remote.
+  const expected = target === "base" ? (base ?? "") : (detail.branch ?? "");
+  const choose = (v: string) => {
+    setTarget(v === "base" ? "base" : "branch");
+    setTyped("");
+  };
   return (
     <Card tone="success" attention>
       <CardHeader>
@@ -718,20 +726,46 @@ function PushCard({ detail, after }: { detail: RunDetail; after: (p: Promise<unk
         <div className="stack">
           <BaselineWarning detail={detail} />
           <CommitList detail={detail} />
-          <p>
-            This pushes <b className="mono">{detail.branch}</b> to <span className="mono">{detail.remoteUrl}</span>. Only that branch is pushed, never with
-            force, and your default branch is never touched.
+          <RadioGroup value={target} onValueChange={choose}>
+            <div className="option">
+              <RadioGroupItem value="branch" id={`push-branch-${detail.runId}`} />
+              <div className="grow">
+                <Label htmlFor={`push-branch-${detail.runId}`}>
+                  Push the factory branch <span className="mono">{detail.branch}</span>
+                </Label>
+                <div className="hint">Only that branch goes to the remote; open a pull request from it afterwards. {base ? <span className="mono">{base}</span> : "Your default branch"} is not touched.</div>
+              </div>
+            </div>
+            {base ? (
+              <div className="option">
+                <RadioGroupItem value="base" id={`push-base-${detail.runId}`} />
+                <div className="grow">
+                  <Label htmlFor={`push-base-${detail.runId}`}>
+                    Merge into <span className="mono">{base}</span> and push it
+                  </Label>
+                  <div className="hint">
+                    If <span className="mono">{base}</span> has not changed on the remote since the run started, it simply moves to these commits. If it has, a
+                    merge commit joins them, but only when git can merge without conflicts; that merged result is not re-tested. The factory branch is not pushed.
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </RadioGroup>
+          <p className="hint">
+            Pushes to <span className="mono">{detail.remoteUrl}</span>, never with force.
           </p>
           <Field>
-            <FieldLabel htmlFor={`push-${detail.runId}`}>Type the branch name to confirm</FieldLabel>
-            <Input id={`push-${detail.runId}`} mono value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={detail.branch} spellCheck={false} />
+            <FieldLabel htmlFor={`push-${detail.runId}`}>
+              Type <span className="mono">{expected}</span> to confirm
+            </FieldLabel>
+            <Input id={`push-${detail.runId}`} mono value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={expected} spellCheck={false} />
           </Field>
           {error ? <ErrorAlert>{error}</ErrorAlert> : null}
         </div>
       </CardContent>
       <CardFooter>
-        <Button loading={busy} disabled={typed !== detail.branch} onClick={() => void run(() => after(api.push(detail.runId, typed)))}>
-          Push branch
+        <Button loading={busy} disabled={!expected || typed !== expected} onClick={() => void run(() => after(api.push(detail.runId, typed, target)))}>
+          {target === "base" ? `Merge into ${base} and push` : "Push branch"}
         </Button>
       </CardFooter>
     </Card>
@@ -744,9 +778,19 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
   return (
     <Card tone="success">
       <CardHeader>
-        <CardTitle icon={<RocketLaunchIcon weight="duotone" />}>Pushed</CardTitle>
+        <CardTitle icon={<RocketLaunchIcon weight="duotone" />}>{detail.pushedTo?.target === "base" ? `Merged into ${detail.pushedTo.branch}` : "Pushed"}</CardTitle>
         <CardDescription>
-          <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
+          {detail.pushedTo?.target === "base" ? (
+            <>
+              The commits landed on <span className="mono">{detail.pushedTo.branch}</span>
+              {detail.pushedTo.merged ? " through a merge commit (it had changed since the run started)" : ""}, pushed to{" "}
+              <span className="mono">{detail.remoteUrl}</span>
+            </>
+          ) : (
+            <>
+              <span className="mono">{detail.branch}</span> was pushed to <span className="mono">{detail.remoteUrl}</span>
+            </>
+          )}
           {detail.pushedAt ? ` at ${new Date(detail.pushedAt).toLocaleString()}` : ""}.
         </CardDescription>
       </CardHeader>
@@ -771,7 +815,7 @@ function PushedCard({ detail, after }: { detail: RunDetail; after: (p: Promise<u
                 </span>
               </div>
             </>
-          ) : (
+          ) : detail.pushedTo?.target === "base" ? null : (
             <p className="hint">Open a pull request from it in your Git host.</p>
           )}
         </div>

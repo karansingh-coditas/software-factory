@@ -76,6 +76,10 @@ export interface RunDetail extends RunListItem {
   escalation?: { kind: string; reason: string; acceptedBy?: string };
   commits?: { sha: string; subject: string }[];
   pushedAt?: string;
+  /** Where the push went: the factory branch, or the base branch (merged: via a merge commit because it had moved). */
+  pushedTo?: { target: "branch" | "base"; branch: string; merged: boolean };
+  /** The branch "merge and push" lands the commits on (the run's base branch). */
+  pushBase?: string;
   remoteUrl?: string | null;
   pullRequest?: { url: string; number: number; draft: boolean };
   usage?: { agentCalls: number; inputTokens: number; outputTokens: number };

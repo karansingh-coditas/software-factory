@@ -21,6 +21,8 @@ import {
   loadRunState,
   mergeIntoNext,
   pushRun,
+  pushTargetBranch,
+  type PushTarget,
   credentialFor,
   createPullRequest,
   githubTokenFor,
@@ -138,30 +140,38 @@ async function ask(question: string): Promise<string> {
   }
 }
 
-export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined, config?: Pick<FactoryConfig, "homeDir" | "secretKey">, pr?: { draft?: boolean }): Promise<number> {
-  if (!runRef) throw new Error("usage: factory push <run> [--confirm <branch>]");
+export async function cmdPush(homeDir: string, runRef: string | undefined, confirm: string | undefined, config?: Pick<FactoryConfig, "homeDir" | "secretKey" | "git">, pr?: { draft?: boolean }, target: PushTarget = "branch"): Promise<number> {
+  if (!runRef) throw new Error("usage: factory push <run> [--to-base] [--confirm <branch>]");
   const state = loadRunState(findRunDir(homeDir, runRef));
   if (state.status === "awaiting_approval") throw new Error(`Approve the commits first: factory approve ${state.runId}`);
+  if (target === "base" && pr) throw new Error("--pr opens a pull request for the factory branch; it cannot be combined with --to-base");
+  const targetBranch = pushTargetBranch(state, target);
+  if (!targetBranch) throw new Error("This run has no base branch to merge into.");
 
   const log = (await git(state.workspaceDir, ["log", "--oneline", "--no-decorate", `${state.baseSha}..${state.branch}`])).stdout.trim();
-  console.log(`About to push:\n   branch:  ${state.branch}\n   remote:  ${state.remote.name} (${state.remote.url})\n   commits:\n${log.split("\n").map((l) => `     ${l}`).join("\n")}\n`);
+  const what = target === "base"
+    ? `About to merge ${state.branch} into ${targetBranch} and push ${targetBranch}:\n   (fast-forward when ${targetBranch} has not moved since the run started; otherwise a merge commit, only if it merges cleanly)\n`
+    : `About to push:\n   branch:  ${state.branch}\n`;
+  console.log(`${what}   remote:  ${state.remote.name} (${state.remote.url})\n   commits:\n${log.split("\n").map((l) => `     ${l}`).join("\n")}\n`);
 
   let typed = confirm;
   if (typed === undefined) {
-    if (!process.stdin.isTTY) throw new Error(`Refusing to push without confirmation. Re-run with --confirm ${state.branch}`);
-    typed = await ask(`Type the branch name to confirm the push: `);
+    if (!process.stdin.isTTY) throw new Error(`Refusing to push without confirmation. Re-run with --confirm ${targetBranch}`);
+    typed = await ask(`Type ${target === "base" ? `"${targetBranch}"` : "the branch name"} to confirm the push: `);
   }
-  if (typed !== state.branch) {
+  if (typed !== targetBranch) {
     console.log("Push cancelled (branch name did not match).");
     return 3;
   }
   // The human confirmation becomes a single-use approval token that the deterministic guard verifies.
-  const token = grantPushApproval(state, `${userInfo().username} (cli)`);
+  const token = grantPushApproval(state, `${userInfo().username} (cli)`, new Date(), target);
   const auth = config ? credentialFor(config, state.remote.url) : undefined;
   if (auth) console.log("ssh" in auth ? "Using the SSH key from FACTORY_GIT_SSH_KEY for this remote." : `Using the configured token for this remote (user ${auth.username}).`);
-  const { output } = await pushRun(state, token, new Date(), auth);
-  console.log(`🚀 Pushed ${state.branch} to ${state.remote.name}.`);
+  const { state: pushed, output } = await pushRun(state, token, new Date(), auth, target);
+  if (target === "base") console.log(`🚀 ${pushed.pushedTo?.merged ? `Merged (merge commit; ${targetBranch} had moved)` : "Fast-forwarded"} ${targetBranch} and pushed it to ${state.remote.name}.`);
+  else console.log(`🚀 Pushed ${state.branch} to ${state.remote.name}.`);
   if (output) console.log(output.split("\n").map((l) => `   ${l}`).join("\n"));
+  if (target === "base") return 0;
   if (pr && config) return cmdPullRequest(config, state.runId, pr);
   if (config && parseGitHubRemote(state.remote.url) && state.defaultBranch) console.log(`\nNext:  factory pr ${state.runId}   (open a pull request)`);
   return 0;

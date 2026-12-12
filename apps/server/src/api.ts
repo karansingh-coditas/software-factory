@@ -115,6 +115,18 @@ export interface ServerInfo {
   untrustedPolicy: "refuse" | "allow";
 }
 
+/** GET /factory-status: whether the factory is idle or working, and how its last idle heartbeat went. */
+export interface FactoryStatus {
+  state: "idle" | "working";
+  activeRuns: number;
+  /** "Software factory is idle, waiting for a project" or "2 runs working". */
+  now: string;
+  /** FACTORY_FLOOR_URL and FACTORY_FLOOR_TOKEN are set. */
+  heartbeats: boolean;
+  /** The latest idle heartbeat sent to the factory floor (absent before the first one, or when heartbeats are off). */
+  lastIdleHeartbeat?: { ok: boolean; at: string; status?: number; error?: string };
+}
+
 /** GET /mcp: the MCP servers agents may use (secrets masked). */
 export interface McpOverview {
   configPath: string;

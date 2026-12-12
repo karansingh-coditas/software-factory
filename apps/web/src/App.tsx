@@ -52,11 +52,14 @@ import {
   TabsList,
   TabsTrigger,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
   TopBar,
   useSidebar,
 } from "@coditas-ai/sunset-ui";
 import { ChartBarIcon, FactoryIcon, ListBulletsIcon, PlugsConnectedIcon, PlusIcon } from "@phosphor-icons/react";
-import { api, TOKEN, type RepoEnvView, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
+import { api, TOKEN, type FactoryStatus, type RepoEnvView, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
 import { ErrorAlert, StatusPill, timeAgo, useConfirm } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
 import { Metrics } from "./Metrics.tsx";
@@ -81,15 +84,17 @@ export function App() {
   const [archived, setArchived] = useState<RunListItem[]>([]);
   const [view, setView] = useState<"runs" | "archive">("runs");
   const [info, setInfo] = useState<ServerInfo>();
+  const [factory, setFactory] = useState<FactoryStatus>();
   const [error, setError] = useState<string>();
   const [sweeping, setSweeping] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
 
   const loadRuns = useCallback(async () => {
     try {
-      const [active, arch] = await Promise.all([api.runs(false), api.runs(true)]);
+      const [active, arch, status] = await Promise.all([api.runs(false), api.runs(true), api.factoryStatus()]);
       setRuns(active);
       setArchived(arch);
+      setFactory(status);
       setError(undefined);
     } catch (e) {
       setError((e as Error).message);
@@ -144,6 +149,7 @@ export function App() {
   };
 
   const pageTitle = route === "/metrics" ? "Metrics" : route === "/mcp" ? "MCP servers" : runId ? "Run" : "New run";
+  const isHome = !runId && route !== "/metrics" && route !== "/mcp";
 
   return (
     <SidebarProvider width="300px" enableKeyboardShortcut>
@@ -238,7 +244,12 @@ export function App() {
                 <BreadcrumbItem><BreadcrumbPage>{pageTitle}</BreadcrumbPage></BreadcrumbItem>
               </BreadcrumbList>
             </Breadcrumb>
-          } status={info ? <Badge variant="outline">Model {info.provider}/{info.model}</Badge> : null} />
+          } status={
+            <span className="topbar-status">
+              {factory && (factory.state === "idle" || isHome) ? <FactoryStatusBadge status={factory} /> : null}
+              {info ? <Badge variant="outline">Model {info.provider}/{info.model}</Badge> : null}
+            </span>
+          } />
         <div className="content">
           {route === "/metrics" ? (
             <Metrics onOpen={openRun} />
@@ -297,6 +308,31 @@ function RunsRailItem({ count, running }: { count: number; running: number }) {
 }
 
 /** Where the repository's install/test scripts will run, and the trust box when that is this machine. */
+/** The factory's own status (idle or working) with a dot for its last idle heartbeat to the factory floor. */
+function FactoryStatusBadge({ status }: { status: FactoryStatus }) {
+  const hb = status.lastIdleHeartbeat;
+  const dot = !status.heartbeats ? "" : !hb ? "pending" : hb.ok ? "ok" : "bad";
+  const label = !status.heartbeats
+    ? "Heartbeats are off (set FACTORY_FLOOR_URL and FACTORY_FLOOR_TOKEN)"
+    : status.state === "working" ? "Runs send their own heartbeats"
+    : !hb ? "Idle heartbeat sending…"
+    : hb.ok ? `Idle heartbeat sent ${new Date(hb.at).toLocaleTimeString()}`
+    : `Idle heartbeat failed: ${hb.error ?? "unknown error"}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger merge>
+        <span tabIndex={0}>
+          <Badge variant="outline">
+            {dot ? <span className={`hb-dot inline ${dot}`} aria-hidden /> : null}
+            {status.state === "idle" ? "Idle · waiting for a project" : status.now}
+          </Badge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function SandboxNotice({ info, remote, trusted, setTrusted }: { info: ServerInfo | undefined; remote: boolean; trusted: boolean; setTrusted: (v: boolean) => void }) {
   if (!info) return null;
   if (info.sandbox === "container") {

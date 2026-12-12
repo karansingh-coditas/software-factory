@@ -183,5 +183,7 @@ body { margin: 0; }
   width: 10px; height: 10px; border-radius: 50%;
   background: var(--sf-muted);
 }
+.hb-dot.inline { position: static; display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: middle; }
+.topbar-status { display: inline-flex; align-items: center; gap: 8px; }
 .hb-dot.ok { background: var(--sf-ok); box-shadow: 0 0 0 3px var(--sf-ok-soft); }
 .hb-dot.bad { background: var(--sf-bad); box-shadow: 0 0 0 3px var(--sf-bad-soft); }

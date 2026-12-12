@@ -40,12 +40,13 @@ import {
   saveCommitPlan,
   taskWithAnswers,
   taskWithGuidance,
+  type HeartbeatResult,
   type RunMeta,
   type RunResult,
 } from "@factory/orchestrator";
 import { detectContainerEngine } from "@factory/validation";
 import { RepoEnvStore } from "@factory/config";
-import type { RepoEnvView, ServerInfo, StatsResponse } from "./api.ts";
+import type { FactoryStatus, RepoEnvView, ServerInfo, StatsResponse } from "./api.ts";
 import { HttpError, RunManager } from "./manager.ts";
 import { listRunItems, runDetail, runDiff, runsDir, storedEvents } from "./views.ts";
 
@@ -128,6 +129,8 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
   const webDir = opts.webDir && existsSync(join(opts.webDir, "index.html")) ? resolve(opts.webDir) : undefined;
   void purgeTrash(homeDir); // leftovers of deletions interrupted by a previous shutdown
   const mcpApi = createMcpApi(manager.runtime);
+  const floor = manager.config.reports?.heartbeat;
+  let lastIdleBeat: HeartbeatResult | undefined;
 
   const runDirOf = (id: string) => {
     if (!/^[\w-]+$/.test(id)) throw new HttpError(400, "Invalid run id");
@@ -190,6 +193,17 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
           untrustedPolicy: sec.untrusted,
         };
         return send(res, 200, info);
+      }
+      case "GET /factory-status": {
+        const activeRuns = manager.activeIds().length;
+        const body: FactoryStatus = {
+          state: activeRuns ? "working" : "idle",
+          activeRuns,
+          now: activeRuns ? `${activeRuns} run${activeRuns === 1 ? "" : "s"} working` : idleHeartbeat().now,
+          heartbeats: !!floor,
+          ...(lastIdleBeat ? { lastIdleHeartbeat: lastIdleBeat } : {}),
+        };
+        return send(res, 200, body);
       }
       case "GET /stats": {
         const days = Number(url.searchParams.get("since") ?? "");
@@ -416,12 +430,12 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
   const { port } = server.address() as AddressInfo;
 
   // While no run is active, tell the factory floor the factory is up and idle (runs send their own heartbeats).
-  const floor = manager.config.reports?.heartbeat;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
   if (floor) {
     const beatIfIdle = () => {
       if (manager.activeIds().length) return;
       void sendHeartbeat(floor, idleHeartbeat(), opts.heartbeatFetch ? { fetchImpl: opts.heartbeatFetch } : {}).then((r) => {
+        lastIdleBeat = r;
         if (!r.ok) console.warn(`Idle heartbeat to the factory floor failed: ${r.error}`);
       });
     };

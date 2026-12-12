@@ -26,7 +26,7 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   **Heartbeats:** with `FACTORY_FLOOR_URL` and `FACTORY_FLOOR_TOKEN` set, every report is also POSTed there as JSON, with `Authorization: Bearer <token>`:
   - `type`: always `heartbeat`.
   - `stage`: the run's current stage.
-  - `status`: `working`, or at the end `done`, `waiting`, `cancelled` or `failed`. While no run is active, the server (`factory serve`) sends `status: idle` with `stage: preflight` and `now: "Software factory is idle, waiting for a project"` at startup and every `FACTORY_REPORT_EVERY_MIN` (3 when 0).
+  - `status`: `working`, or at the end `done` (committed, pushed or cancelled), `waiting_on_human` (your approval or answers) or `blocked` (failed). While no run is active, the server (`factory serve`) sends `status: waiting_on_human` with `stage: preflight` and `now: "Software factory is idle, waiting for a project"` at startup and every `FACTORY_REPORT_EVERY_MIN` (3 when 0); the top bar shows this idle status, with a dot for whether the heartbeat arrived.
   - `now`: what the run is doing.
   - `tests`: `{passed, failed}`.
   - `human_interventions`: change requests plus answered questions.

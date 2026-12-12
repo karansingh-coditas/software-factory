@@ -32,8 +32,12 @@ export interface Heartbeat {
   type: "heartbeat";
   /** The run's current stage (implement, validate, review, ...). */
   stage: string;
-  /** working while the run works; at the end: done, waiting (for your approval or answers), cancelled or failed; idle when no run is active. */
-  status: "working" | "done" | "waiting" | "cancelled" | "failed" | "idle";
+  /**
+   * The factory floor's vocabulary: working while the run works; at the end done (committed, pushed or
+   * cancelled), waiting_on_human (your approval or answers) or blocked (failed). With no run active the
+   * factory is waiting_on_human: waiting for a project.
+   */
+  status: "working" | "blocked" | "waiting_on_human" | "done";
   /** What it is doing now, in a few words. */
   now: string;
   tests: { passed: number; failed: number };
@@ -202,10 +206,10 @@ export function renderStatusReport(ctx: RunContext, state: ReportState, opts: { 
 const FINAL_STATUS: Record<string, Heartbeat["status"]> = {
   committed: "done",
   pushed: "done",
-  awaiting_approval: "waiting",
-  needs_input: "waiting",
-  escalated: "waiting",
-  cancelled: "cancelled",
+  awaiting_approval: "waiting_on_human",
+  needs_input: "waiting_on_human",
+  escalated: "waiting_on_human",
+  cancelled: "done",
 };
 
 /** Change requests (incl. answers that changed the plan), answers that kept the default, and a guided follow-up. */
@@ -229,7 +233,7 @@ export function buildHeartbeat(ctx: RunContext, state: ReportState, final?: RunR
   return {
     type: "heartbeat",
     stage: ctx.currentStage,
-    status: final ? (FINAL_STATUS[final.status] ?? "failed") : "working",
+    status: final ? (FINAL_STATUS[final.status] ?? "blocked") : "working",
     now,
     tests: state.testTotals(),
     human_interventions: humanInterventions(ctx),
@@ -242,7 +246,7 @@ export function idleHeartbeat(): Heartbeat {
   return {
     type: "heartbeat",
     stage: "preflight",
-    status: "idle",
+    status: "waiting_on_human",
     now: "Software factory is idle, waiting for a project",
     tests: { passed: 0, failed: 0 },
     human_interventions: 0,

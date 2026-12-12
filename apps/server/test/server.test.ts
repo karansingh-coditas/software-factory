@@ -50,12 +50,14 @@ describe("idle heartbeat", { timeout: 60_000 }, () => {
     expect(beats[0]!.body).toEqual({
       type: "heartbeat",
       stage: "preflight",
-      status: "idle",
+      status: "waiting_on_human",
       now: "Software factory is idle, waiting for a project",
       tests: { passed: 0, failed: 0 },
       human_interventions: 0,
       usage: { by_model: [] },
     });
+    const res = await fetch(`${srv.url}/api/factory-status`, { headers: { "x-factory-token": srv.token } });
+    expect(await res.json()).toMatchObject({ state: "idle", activeRuns: 0, heartbeats: true, lastIdleHeartbeat: { ok: true, status: 202 } });
   });
 });
 

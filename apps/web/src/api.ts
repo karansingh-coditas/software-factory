@@ -1,7 +1,7 @@
 /** Typed client for the factory server. The session token comes from the served page. */
-import type { McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, SourceInfoWithEnv, StatsResponse } from "../../server/src/api.ts";
+import type { FactoryStatus, McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, SourceInfoWithEnv, StatsResponse } from "../../server/src/api.ts";
 
-export type { McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, StatsResponse };
+export type { FactoryStatus, McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, StatsResponse };
 export type SourceInfo = SourceInfoWithEnv;
 export type McpSpec = McpServerView["spec"];
 const srv = (name: string) => `/mcp/servers/${encodeURIComponent(name)}`;
@@ -30,6 +30,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const api = {
   info: () => call<ServerInfo>("GET", "/info"),
+  factoryStatus: () => call<FactoryStatus>("GET", "/factory-status"),
   pullRequest: (id: string, draft: boolean) => call<{ pullRequest: { url: string } }>("POST", `/runs/${id}/pr`, { draft }),
   stats: (sinceDays?: number) => call<StatsResponse>("GET", `/stats${sinceDays ? `?since=${sinceDays}` : ""}`),
   runs: (archived = false) => call<RunListItem[]>("GET", `/runs${archived ? "?archived=1" : ""}`),

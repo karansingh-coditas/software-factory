@@ -125,3 +125,12 @@ describe("git access for private repositories", () => {
     expect(() => loadConfig({ ...baseEnv, FACTORY_GIT_SSH_KEY: "missing_key" }, dir)).toThrow(/FACTORY_GIT_SSH_KEY: no file/);
   });
 });
+
+describe("factory floor heartbeats", () => {
+  it("are on only with both the URL and the token", () => {
+    expect(loadConfig(baseEnv).reports.heartbeat).toBeUndefined();
+    expect(loadConfig({ ...baseEnv, FACTORY_FLOOR_URL: "https://floor.example.com/v1/events", FACTORY_FLOOR_TOKEN: " ft_x " }).reports.heartbeat).toEqual({ url: "https://floor.example.com/v1/events", token: "ft_x" });
+    expect(() => loadConfig({ ...baseEnv, FACTORY_FLOOR_URL: "https://floor.example.com/v1/events" })).toThrow(/both FACTORY_FLOOR_URL and FACTORY_FLOOR_TOKEN/);
+    expect(() => loadConfig({ ...baseEnv, FACTORY_FLOOR_URL: "floor.example.com", FACTORY_FLOOR_TOKEN: "t" })).toThrow(/FACTORY_FLOOR_URL must start with/);
+  });
+});

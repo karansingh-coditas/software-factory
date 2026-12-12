@@ -23,6 +23,17 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   cost: $0.84 so far
   stuck on: nothing
   ```
+  **Heartbeats:** with `FACTORY_FLOOR_URL` and `FACTORY_FLOOR_TOKEN` set, every report is also POSTed there as JSON, with `Authorization: Bearer <token>`:
+  - `type`: always `heartbeat`.
+  - `stage`: the run's current stage.
+  - `status`: `working`, or at the end `done`, `waiting`, `cancelled` or `failed`.
+  - `now`: what the run is doing.
+  - `tests`: `{passed, failed}`.
+  - `human_interventions`: change requests plus answered questions.
+  - `usage.by_model`: input and output tokens per model.
+
+  In the Status tab each report shows a dot: green when its heartbeat arrived, red when it failed (hover for the reason). A failure never stops the run.
+
   The team is `FACTORY_TEAM` (default: the repository name). Cost needs `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT` (USD per million tokens) unless the provider reports it. Test counts are read from the runner's summary (node:test, Jest, Vitest, Mocha, pytest, cargo, Maven/Gradle, dotnet, go test -v). "commits" counts units of work kept so far; each becomes one commit on approval.
 - **Change the request while it runs** (like typing to a coding agent mid-task, or pressing Esc first):
   - *Send change*: the running agent gets your message after its current step.

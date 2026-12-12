@@ -955,15 +955,45 @@ function useReports(detail: RunDetail, events: StreamEvent[]): Report[] {
   }, [detail.reports, events]);
 }
 
+/** Green: the factory floor received this report's heartbeat; red: it did not; grey: still sending. */
+function HeartbeatDot({ report }: { report: Report }) {
+  const hb = report.heartbeat;
+  const label = !hb ? "Heartbeat sending…" : hb.ok ? `Heartbeat sent ${new Date(hb.at).toLocaleTimeString()}` : `Heartbeat failed: ${hb.error ?? "unknown error"}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger merge>
+        <span className={`hb-dot ${!hb ? "pending" : hb.ok ? "ok" : "bad"}`} role="img" aria-label={label} tabIndex={0} />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** A report with its heartbeat status; the dot appears only when heartbeats are configured. */
+function ReportBlock({ report, heartbeats }: { report: Report; heartbeats: boolean }) {
+  return (
+    <div className="report-block">
+      {heartbeats ? <HeartbeatDot report={report} /> : null}
+      <CodeBlock>{report.text}</CodeBlock>
+    </div>
+  );
+}
+
 function StatusTab({ reports, running }: { reports: Report[]; running: boolean }) {
   if (!reports.length) {
     return <div className="muted">{running ? "The first status report arrives a few minutes into the run (FACTORY_REPORT_EVERY_MIN)." : "This run has no status reports."}</div>;
   }
   const [latest, ...older] = [...reports].reverse();
+  // Heartbeats are on when any report has (or is waiting for) one: reports written before the result arrives have none yet.
+  const heartbeats = reports.some((r) => r.heartbeat);
+  const sent = reports.filter((r) => r.heartbeat?.ok).length;
   return (
     <div className="stack">
       <div className="row hint">
-        <span className="grow">{latest!.final ? "Final report" : "Latest report"} · {new Date(latest!.at).toLocaleString()}</span>
+        <span className="grow">
+          {latest!.final ? "Final report" : "Latest report"} · {new Date(latest!.at).toLocaleString()}
+          {heartbeats ? ` · heartbeats sent: ${sent} of ${reports.length}` : ""}
+        </span>
         <Button
           variant="secondary"
           size="small"
@@ -974,14 +1004,14 @@ function StatusTab({ reports, running }: { reports: Report[]; running: boolean }
           Copy
         </Button>
       </div>
-      <CodeBlock>{latest!.text}</CodeBlock>
+      <ReportBlock report={latest!} heartbeats={heartbeats} />
       {older.length ? (
         <Accordion type="single" collapsible>
           <AccordionItem value="older">
             <AccordionTrigger>Earlier reports ({older.length})</AccordionTrigger>
             <AccordionContent>
               <div className="stack">
-                {older.map((r) => <CodeBlock key={r.at}>{r.text}</CodeBlock>)}
+                {older.map((r) => <ReportBlock key={r.at} report={r} heartbeats={heartbeats} />)}
               </div>
             </AccordionContent>
           </AccordionItem>

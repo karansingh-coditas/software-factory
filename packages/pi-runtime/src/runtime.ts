@@ -38,7 +38,7 @@ export async function createFactoryPiRuntime(config: FactoryConfig): Promise<Fac
   };
   modelFor("default"); // fail fast on a broken config
 
-  const rt: FactoryPiRuntime = { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey, ...(config.secretKey ? [config.secretKey] : []), ...(config.git?.token ? [config.git.token] : [])], mcp: undefined as unknown as McpRegistry };
+  const rt: FactoryPiRuntime = { config, paths, modelRuntime, modelFor, knownSecrets: [config.llm.apiKey, ...(config.secretKey ? [config.secretKey] : []), ...(config.git?.token ? [config.git.token] : []), ...(config.reports?.heartbeat ? [config.reports.heartbeat.token] : [])], mcp: undefined as unknown as McpRegistry };
   rt.mcp = new McpRegistry(rt);
   return rt;
 }

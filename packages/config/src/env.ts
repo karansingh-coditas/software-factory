@@ -42,6 +42,12 @@ export interface ReportsConfig {
   everyMinutes: number;
   /** Team name in the report header (FACTORY_TEAM); the repository name when unset. */
   team?: string;
+  /**
+   * Factory floor endpoint each report is also sent to as a heartbeat (FACTORY_FLOOR_URL, e.g.
+   * https://host/v1/events) with `Authorization: Bearer FACTORY_FLOOR_TOKEN`. Absent: no heartbeats.
+   * The token is a secret: memory only, redacted from output.
+   */
+  heartbeat?: { url: string; token: string };
 }
 
 export interface SecurityConfig {
@@ -301,9 +307,14 @@ export function loadConfig(env: Record<string, string>, cwd = process.cwd()): Fa
     cacheWrite: amount("LLM_PRICE_CACHE_WRITE", 0),
     set: priceKeys.some((k) => !!env[k]?.trim()),
   };
+  const floorUrl = env.FACTORY_FLOOR_URL?.trim();
+  const floorToken = env.FACTORY_FLOOR_TOKEN?.trim();
+  if (floorUrl && !/^https?:\/\//.test(floorUrl)) problems.push("FACTORY_FLOOR_URL must start with http:// or https://");
+  if (!!floorUrl !== !!floorToken) problems.push("Set both FACTORY_FLOOR_URL and FACTORY_FLOOR_TOKEN to send heartbeats (or neither)");
   const reports: ReportsConfig = {
     everyMinutes: amount("FACTORY_REPORT_EVERY_MIN", 3),
     ...(env.FACTORY_TEAM?.trim() ? { team: env.FACTORY_TEAM.trim() } : {}),
+    ...(floorUrl && floorToken ? { heartbeat: { url: floorUrl, token: floorToken } } : {}),
   };
   const security = loadSecurity(env, problems);
   const git = loadGit(env, cwd, problems);

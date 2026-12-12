@@ -69,7 +69,7 @@ export * from "./commits.ts";
 export * from "./push.ts";
 export * from "./changes.ts";
 export * from "./questions.ts";
-export { renderStatusReport, ReportState, teamName, type StatusReport } from "./report.ts";
+export { buildHeartbeat, renderStatusReport, ReportState, sendHeartbeat, teamName, type Heartbeat, type HeartbeatResult, type StatusReport } from "./report.ts";
 export { MAX_CHANGE_CYCLES, CHANGES_CLOSED } from "./replan.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
 
@@ -103,6 +103,8 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
   const reporter = new StatusReporter(ctx, {
     everyMs: opts.reportEveryMs ?? Math.round((reportCfg?.everyMinutes ?? 3) * 60_000),
     team: teamName(reportCfg?.team, opts.source),
+    ...(reportCfg?.heartbeat ? { heartbeat: reportCfg.heartbeat } : {}),
+    ...(opts.heartbeatFetch ? { fetchImpl: opts.heartbeatFetch } : {}),
   });
   reporter.start();
   let result: RunResult;
@@ -126,7 +128,7 @@ export async function runTask(opts: RunOptions): Promise<RunResult> {
     }
     ctx.save("run_summary.json", { ...result, brief: undefined, plan: undefined });
   }
-  reporter.finish(result);
+  await reporter.finish(result);
   // ── LEARN ── (after every run that got far enough to measure anything; never changes the outcome)
   if (ctx.lessons && result.status !== "cancelled" && !opts.signal?.aborted) {
     try {

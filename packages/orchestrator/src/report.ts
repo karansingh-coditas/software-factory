@@ -23,6 +23,31 @@ export interface StatusReport {
   text: string;
   /** The run's final report. */
   final?: boolean;
+  /** The heartbeat sent for this report (absent while sending, or when heartbeats are off). */
+  heartbeat?: HeartbeatResult;
+}
+
+/** What the factory floor (FACTORY_FLOOR_URL) receives with every status report. */
+export interface Heartbeat {
+  type: "heartbeat";
+  /** The run's current stage (implement, validate, review, ...). */
+  stage: string;
+  /** working while the run works; at the end: done, waiting (for your approval or answers), cancelled or failed. */
+  status: "working" | "done" | "waiting" | "cancelled" | "failed";
+  /** What it is doing now, in a few words. */
+  now: string;
+  tests: { passed: number; failed: number };
+  /** Change requests and answered questions during the run (+1 for a run started from human guidance). */
+  human_interventions: number;
+  usage: { by_model: { model: string; input_tokens: number; output_tokens: number }[] };
+}
+
+export interface HeartbeatResult {
+  ok: boolean;
+  at: string;
+  /** HTTP status, when the endpoint answered. */
+  status?: number;
+  error?: string;
 }
 
 /** What each stage looks like from the factory floor. */
@@ -127,6 +152,20 @@ export class ReportState {
   stuckLine(): string {
     return this.rateLimited ?? this.stuck ?? "nothing";
   }
+
+  /** Latest test counts across checks; a check without a parsed summary counts as one passed or failed. */
+  testTotals(): { passed: number; failed: number } {
+    let passed = 0;
+    let failed = 0;
+    for (const t of this.tests.values()) {
+      if (t.counts) {
+        passed += t.counts.passed;
+        failed += t.counts.failed;
+      } else if (t.ok) passed++;
+      else failed++;
+    }
+    return { passed, failed };
+  }
 }
 
 function costLine(ctx: Pick<RunContext, "usage" | "rt">): string {
@@ -160,17 +199,75 @@ export function renderStatusReport(ctx: RunContext, state: ReportState, opts: { 
   ].join("\n");
 }
 
+const FINAL_STATUS: Record<string, Heartbeat["status"]> = {
+  committed: "done",
+  pushed: "done",
+  awaiting_approval: "waiting",
+  needs_input: "waiting",
+  escalated: "waiting",
+  cancelled: "cancelled",
+};
+
+/** Change requests (incl. answers that changed the plan), answers that kept the default, and a guided follow-up. */
+function humanInterventions(ctx: RunContext): number {
+  const keptDefault = ctx.questions.all().filter((q) => q.answer?.outcome === "kept_default").length;
+  return ctx.changes.all().length + keptDefault + (ctx.opts.parentRunId ? 1 : 0);
+}
+
+export function buildHeartbeat(ctx: RunContext, state: ReportState, final?: RunResult): Heartbeat {
+  const byModel = new Map<string, { model: string; input_tokens: number; output_tokens: number }>();
+  for (const r of Object.values(ctx.usage.byRole ?? {})) {
+    const m = byModel.get(r.model) ?? { model: r.model, input_tokens: 0, output_tokens: 0 };
+    m.input_tokens += r.inputTokens;
+    m.output_tokens += r.outputTokens;
+    byModel.set(r.model, m);
+  }
+  const p = ctx.progress;
+  const now = final
+    ? final.status === "awaiting_approval" ? "Waiting for your approval" : `Run ${final.status.replace(/_/g, " ")}${final.error ? `: ${oneLine(final.error, 100)}` : ""}`
+    : p.current ? oneLine(p.current.title, 100) : ctx.brief ? oneLine(ctx.brief.summary, 100) : "Reading the request";
+  return {
+    type: "heartbeat",
+    stage: ctx.currentStage,
+    status: final ? (FINAL_STATUS[final.status] ?? "failed") : "working",
+    now,
+    tests: state.testTotals(),
+    human_interventions: humanInterventions(ctx),
+    usage: { by_model: [...byModel.values()] },
+  };
+}
+
+/** POST one heartbeat. Never throws; gives up after `timeoutMs`. */
+export async function sendHeartbeat(cfg: { url: string; token: string }, beat: Heartbeat, opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}): Promise<HeartbeatResult> {
+  const at = new Date().toISOString();
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(cfg.url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" },
+      body: JSON.stringify(beat),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
+    });
+    if (res.ok) return { ok: true, at, status: res.status };
+    const body = oneLine((await res.text().catch(() => "")).split(cfg.token).join("***"), 160);
+    return { ok: false, at, status: res.status, error: `HTTP ${res.status}${body ? `: ${body}` : ""}` };
+  } catch (e) {
+    return { ok: false, at, error: oneLine((e instanceof Error ? e.message : String(e)).split(cfg.token).join("***"), 160) };
+  }
+}
+
 /**
  * Writes a report every `everyMs` (0: only the final one), as a `report` event and into
- * artifacts/status_reports.json.
+ * artifacts/status_reports.json. With a heartbeat endpoint, each report is also sent there; the
+ * result is recorded on the report and emitted again, so the UI can show whether it arrived.
  */
 export class StatusReporter {
   private readonly state: ReportState;
   private readonly reports: StatusReport[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void) | undefined;
+  private readonly sending = new Set<Promise<void>>();
 
-  constructor(private readonly ctx: RunContext, private readonly opts: { everyMs: number; team: string }) {
+  constructor(private readonly ctx: RunContext, private readonly opts: { everyMs: number; team: string; heartbeat?: { url: string; token: string }; fetchImpl?: typeof fetch }) {
     this.state = new ReportState(ctx.opts.maxFixAttempts ?? 2);
   }
 
@@ -190,10 +287,11 @@ export class StatusReporter {
     this.unsubscribe = undefined;
   }
 
-  /** Stop and write the final report. */
-  finish(result: RunResult): void {
+  /** Stop, write the final report, and wait (bounded by the send timeout) for heartbeats still in flight. */
+  async finish(result: RunResult): Promise<void> {
     this.stop();
     this.write(result);
+    await Promise.all([...this.sending]);
   }
 
   private write(final?: RunResult): void {
@@ -202,6 +300,21 @@ export class StatusReporter {
       this.reports.push(report);
       this.ctx.save("status_reports.json", this.reports);
       this.ctx.emit({ type: "report", report });
+      if (this.opts.heartbeat) this.beat(report, buildHeartbeat(this.ctx, this.state, final));
     } catch { /* a report never breaks the run */ }
+  }
+
+  private beat(report: StatusReport, beat: Heartbeat): void {
+    const send = sendHeartbeat(this.opts.heartbeat!, beat, this.opts.fetchImpl ? { fetchImpl: this.opts.fetchImpl } : {})
+      .then((result) => {
+        report.heartbeat = result;
+        try {
+          this.ctx.save("status_reports.json", this.reports);
+          this.ctx.emit({ type: "report", report });
+          if (!result.ok) this.ctx.emit({ type: "warn", message: `heartbeat to the factory floor failed: ${result.error}` });
+        } catch { /* never breaks the run */ }
+      })
+      .finally(() => this.sending.delete(send));
+    this.sending.add(send);
   }
 }

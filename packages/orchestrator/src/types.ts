@@ -129,6 +129,8 @@ export interface RunUsage {
 }
 
 export interface RunOptions {
+  /** fetch used to send heartbeats (tests). */
+  heartbeatFetch?: typeof fetch;
   /** Git URL or local path of the repository. */
   source: string;
   /** Branch to start from (and open the pull request against). Default: the repository's default branch. */

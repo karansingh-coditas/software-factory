@@ -175,3 +175,13 @@ body { margin: 0; }
 .mcp-agents { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .mcp-tool { display: inline-block; margin: 2px 4px 0 0; padding: 1px 6px; border-radius: var(--sunset-radius-sm); background: var(--sf-muted-bg); font-size: 12px; }
 .mcp-tool.off { text-decoration: line-through; opacity: 0.7; }
+
+/* Status reports: a dot in the corner says whether the factory floor received the report's heartbeat. */
+.report-block { position: relative; }
+.hb-dot {
+  position: absolute; top: 10px; right: 10px; z-index: 1;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--sf-muted);
+}
+.hb-dot.ok { background: var(--sf-ok); box-shadow: 0 0 0 3px var(--sf-ok-soft); }
+.hb-dot.bad { background: var(--sf-bad); box-shadow: 0 0 0 3px var(--sf-bad-soft); }

@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ReportState, runTask, type RunEvent, type StatusReport } from "@factory/orchestrator";
+import { ReportState, runTask, sendHeartbeat, type Heartbeat, type RunEvent, type StatusReport } from "@factory/orchestrator";
 import { BRIEF, TASK, closeMock, goodImplementer, setup, submit, type Conversation } from "./harness.ts";
 
 afterEach(closeMock);
@@ -73,6 +73,54 @@ describe("units of work → commits, and status reports", { timeout: 120_000 }, 
     expect(reports).toHaveLength(1); // FACTORY_REPORT_EVERY_MIN=0: final report only
     expect(reports[0]!.report.text).toMatch(/^cost: unknown \(set LLM_PRICE_INPUT and LLM_PRICE_OUTPUT\)$/m);
     expect(reports[0]!.report.text).toMatch(/^# status · team [\w.-]+ · \d\d:\d\d$/m); // repository name by default
+  });
+});
+
+describe("factory floor heartbeats", { timeout: 120_000 }, () => {
+  const TOKEN = "ft_test_0123456789abcdef";
+
+  it("sends every status report as a heartbeat and records on each report that it arrived", async () => {
+    const sent: { url: string; auth: string | null; beat: Heartbeat }[] = [];
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      sent.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), beat: JSON.parse(String(init?.body)) as Heartbeat });
+      return new Response("{}", { status: 202 });
+    }) as typeof fetch;
+    const s = await setup((c) => (c.role === "triage" ? submit(BRIEF) : goodImplementer(c)), "node-strings", [], {
+      FACTORY_REPORT_EVERY_MIN: "0",
+      FACTORY_FLOOR_URL: "https://floor.example.com/v1/events",
+      FACTORY_FLOOR_TOKEN: TOKEN,
+    });
+    const r = await runTask({ autoCommit: true, source: s.source, task: TASK, rt: s.rt, onEvent: s.onEvent, heartbeatFetch: fakeFetch });
+    expect(r.status, r.error).toBe("committed");
+
+    expect(sent).toHaveLength(1); // final report only (FACTORY_REPORT_EVERY_MIN=0)
+    expect(sent[0]!.url).toBe("https://floor.example.com/v1/events");
+    expect(sent[0]!.auth).toBe(`Bearer ${TOKEN}`);
+    const beat = sent[0]!.beat;
+    expect(beat).toMatchObject({ type: "heartbeat", status: "done", human_interventions: 0 });
+    expect(typeof beat.stage).toBe("string");
+    expect(beat.now).toMatch(/^Run committed/);
+    expect(beat.tests.failed).toBe(0);
+    expect(beat.tests.passed).toBeGreaterThan(0);
+    expect(beat.usage.by_model).toEqual([{ model: "m", input_tokens: r.usage.inputTokens, output_tokens: r.usage.outputTokens }]);
+
+    // The report carries the heartbeat's result (saved and re-emitted for the UI's green dot).
+    const reports = JSON.parse(readFileSync(join(r.runDir, "artifacts", "status_reports.json"), "utf8")) as StatusReport[];
+    expect(reports.at(-1)!.heartbeat).toMatchObject({ ok: true, status: 202 });
+    const emitted = s.events.filter((e): e is Extract<RunEvent, { type: "report" }> => e.type === "report");
+    expect(emitted.at(-1)!.report.heartbeat?.ok).toBe(true);
+    // The token never reaches the run's files.
+    expect(readFileSync(join(r.runDir, "events.jsonl"), "utf8")).not.toContain(TOKEN);
+  });
+
+  it("reports a rejected or unreachable endpoint without throwing, and never echoes the token", async () => {
+    const beat: Heartbeat = { type: "heartbeat", stage: "implement", status: "working", now: "x", tests: { passed: 1, failed: 0 }, human_interventions: 0, usage: { by_model: [] } };
+    const cfg = { url: "https://floor.example.com/v1/events", token: TOKEN };
+    const rejected = await sendHeartbeat(cfg, beat, { fetchImpl: (async () => new Response(`bad token ${TOKEN}`, { status: 401 })) as typeof fetch });
+    expect(rejected).toMatchObject({ ok: false, status: 401 });
+    expect(rejected.error).toMatch(/^HTTP 401: bad token \*\*\*$/);
+    const down = await sendHeartbeat(cfg, beat, { fetchImpl: (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch });
+    expect(down).toMatchObject({ ok: false, error: "connect ECONNREFUSED" });
   });
 });
 

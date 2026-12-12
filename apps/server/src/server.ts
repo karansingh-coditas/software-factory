@@ -32,6 +32,8 @@ import {
   credentialFor,
   computeStats,
   createPullRequest,
+  idleHeartbeat,
+  sendHeartbeat,
   githubTokenFor,
   inspectSource,
   audit,
@@ -55,6 +57,9 @@ export interface ServerOptions {
   token?: string;
   /** Test hook: GitHub API base URL. */
   githubApiBase?: string;
+  /** Test hooks for the idle heartbeat: interval and fetch. */
+  idleHeartbeatEveryMs?: number;
+  heartbeatFetch?: typeof fetch;
 }
 
 export interface FactoryServer {
@@ -409,11 +414,29 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
 
   await new Promise<void>((r) => server.listen(opts.port ?? 0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
+
+  // While no run is active, tell the factory floor the factory is up and idle (runs send their own heartbeats).
+  const floor = manager.config.reports?.heartbeat;
+  let idleTimer: ReturnType<typeof setInterval> | undefined;
+  if (floor) {
+    const beatIfIdle = () => {
+      if (manager.activeIds().length) return;
+      void sendHeartbeat(floor, idleHeartbeat(), opts.heartbeatFetch ? { fetchImpl: opts.heartbeatFetch } : {}).then((r) => {
+        if (!r.ok) console.warn(`Idle heartbeat to the factory floor failed: ${r.error}`);
+      });
+    };
+    beatIfIdle();
+    const minutes = manager.config.reports?.everyMinutes || 3;
+    idleTimer = setInterval(beatIfIdle, opts.idleHeartbeatEveryMs ?? Math.round(minutes * 60_000));
+    idleTimer.unref?.();
+  }
+
   return {
     url: `http://127.0.0.1:${port}`,
     token,
     server,
     close: () => new Promise((r) => {
+      if (idleTimer) clearInterval(idleTimer);
       server.closeAllConnections?.();
       server.close(() => r());
     }),

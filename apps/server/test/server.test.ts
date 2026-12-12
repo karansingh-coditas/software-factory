@@ -35,6 +35,30 @@ async function boot(script: (c: Conversation) => ReturnType<typeof submit> | und
   return { ...s, manager, api, finish };
 }
 
+describe("idle heartbeat", { timeout: 60_000 }, () => {
+  it("tells the factory floor the factory is idle while no run is active", async () => {
+    const beats: { auth: string | null; body: Record<string, unknown> }[] = [];
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      beats.push({ auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response("{}", { status: 202 });
+    }) as typeof fetch;
+    const s = await setup(() => undefined, "node-strings", [], { FACTORY_FLOOR_URL: "https://floor.example.com/v1/events", FACTORY_FLOOR_TOKEN: "ft_idle" });
+    srv = await startServer({ manager: new RunManager(s.rt), heartbeatFetch: fakeFetch, idleHeartbeatEveryMs: 50 });
+    await new Promise((r) => setTimeout(r, 160));
+    expect(beats.length).toBeGreaterThanOrEqual(2); // one at startup, then on the interval
+    expect(beats[0]!.auth).toBe("Bearer ft_idle");
+    expect(beats[0]!.body).toEqual({
+      type: "heartbeat",
+      stage: "preflight",
+      status: "idle",
+      now: "Software factory is idle, waiting for a project",
+      tests: { passed: 0, failed: 0 },
+      human_interventions: 0,
+      usage: { by_model: [] },
+    });
+  });
+});
+
 describe("web server API", { timeout: 180_000 }, () => {
   it("requires the session token and a local Host header", async () => {
     const { api } = await boot(() => undefined);

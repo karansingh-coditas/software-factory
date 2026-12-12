@@ -32,8 +32,8 @@ export interface Heartbeat {
   type: "heartbeat";
   /** The run's current stage (implement, validate, review, ...). */
   stage: string;
-  /** working while the run works; at the end: done, waiting (for your approval or answers), cancelled or failed. */
-  status: "working" | "done" | "waiting" | "cancelled" | "failed";
+  /** working while the run works; at the end: done, waiting (for your approval or answers), cancelled or failed; idle when no run is active. */
+  status: "working" | "done" | "waiting" | "cancelled" | "failed" | "idle";
   /** What it is doing now, in a few words. */
   now: string;
   tests: { passed: number; failed: number };
@@ -234,6 +234,19 @@ export function buildHeartbeat(ctx: RunContext, state: ReportState, final?: RunR
     tests: state.testTotals(),
     human_interventions: humanInterventions(ctx),
     usage: { by_model: [...byModel.values()] },
+  };
+}
+
+/** The heartbeat sent while no run is active: the factory is up and waiting for a project. */
+export function idleHeartbeat(): Heartbeat {
+  return {
+    type: "heartbeat",
+    stage: "preflight",
+    status: "idle",
+    now: "Software factory is idle, waiting for a project",
+    tests: { passed: 0, failed: 0 },
+    human_interventions: 0,
+    usage: { by_model: [] },
   };
 }
 

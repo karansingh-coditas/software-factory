@@ -71,7 +71,7 @@ export * from "./commits.ts";
 export * from "./push.ts";
 export * from "./changes.ts";
 export * from "./questions.ts";
-export { buildHeartbeat, renderStatusReport, ReportState, sendHeartbeat, teamName, type Heartbeat, type HeartbeatResult, type StatusReport } from "./report.ts";
+export { buildHeartbeat, idleHeartbeat, renderStatusReport, ReportState, sendHeartbeat, teamName, type Heartbeat, type HeartbeatResult, type StatusReport } from "./report.ts";
 export { MAX_CHANGE_CYCLES, CHANGES_CLOSED } from "./replan.ts";
 export { composeCommits, renderMessage } from "./compose.ts";
 

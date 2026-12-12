@@ -1,7 +1,8 @@
 /** Typed client for the factory server. The session token comes from the served page. */
-import type { McpOverview, McpServerView, RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse } from "../../server/src/api.ts";
+import type { McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, SourceInfoWithEnv, StatsResponse } from "../../server/src/api.ts";
 
-export type { McpOverview, McpServerView, RunDetail, RunListItem, ServerInfo, SourceInfo, StatsResponse };
+export type { McpOverview, McpServerView, RepoEnvView, RunDetail, RunListItem, ServerInfo, StatsResponse };
+export type SourceInfo = SourceInfoWithEnv;
 export type McpSpec = McpServerView["spec"];
 const srv = (name: string) => `/mcp/servers/${encodeURIComponent(name)}`;
 
@@ -41,6 +42,8 @@ export const api = {
   log: (id: string, name: string) => call<string>("GET", `/runs/${id}/logs/${encodeURIComponent(name)}`),
   /** A repository's name and branches (no clone), before starting a run on it. */
   inspect: (repo: string) => call<SourceInfo>("POST", "/repos/inspect", { repo }),
+  saveRepoEnv: (repo: string, content: string) => call<RepoEnvView>("POST", "/repos/env", { repo, content }),
+  removeRepoEnv: (repo: string) => call<RepoEnvView>("POST", "/repos/env/remove", { repo }),
   start: (repo: string, task: string, trusted = false, branch?: string) =>
     call<{ runId: string }>("POST", "/runs", { repo, task, trusted, ...(branch ? { branch } : {}) }),
   cancel: (id: string) => call<{ ok: boolean }>("POST", `/runs/${id}/cancel`),

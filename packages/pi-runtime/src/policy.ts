@@ -74,6 +74,15 @@ function canonical(abs: string): string {
   return tail.length ? resolve(real, ...tail) : real;
 }
 
+/**
+ * A real .env file (".env", ".env.local", ".env.production", at any depth, any case). Its values are for
+ * the repository's scripts only; templates (.env.example / .sample / .template / .dist) hold no secrets.
+ */
+export function isSecretEnvFile(rel: string): boolean {
+  const name = (rel.split("/").at(-1) ?? "").toLowerCase();
+  return /^\.env(\..+)?$/.test(name) && !/\.(example|sample|template|dist)$/.test(name);
+}
+
 function matchesPrefix(rel: string, prefixes: readonly string[]): boolean {
   return prefixes.some((p) => (p.endsWith("/") ? rel === p.slice(0, -1) || rel.startsWith(p) : rel === p || rel.startsWith(`${p}.`) || rel.startsWith(`${p}/`)));
 }
@@ -91,6 +100,9 @@ export function checkToolCall(policy: ToolPolicy, toolName: string, input: Recor
     const rel = workspaceRelative(policy.workspaceDir, raw);
     if (rel === null) return { allow: false, reason: `Path "${raw}" is outside the repository workspace.` };
     if (rel === ".git" || rel.startsWith(".git/")) return { allow: false, reason: "The .git directory is managed by the factory." };
+    if (isSecretEnvFile(rel)) {
+      return { allow: false, reason: `"${rel}" holds the repository's secrets; agents cannot read or change it. See .env.example (or the code) for the variable names.` };
+    }
     if (WRITE_TOOLS.has(toolName) && matchesPrefix(rel, policy.protectedWritePaths) && !matchesPrefix(rel, policy.writeExceptions)) {
       return { allow: false, reason: `"${rel}" is a protected file; it is not in this task's scope.` };
     }

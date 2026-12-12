@@ -10,6 +10,16 @@ export type ChangeView = ChangeRequest & { status: ChangeStatus };
 /** POST /repos/inspect: a repository's name and branches, before starting a run. */
 export type { SourceInfo };
 
+/** The .env saved for a repository (names only; values never leave the server). */
+export interface RepoEnvView {
+  /** False when FACTORY_SECRET_KEY is not set: nothing can be saved. */
+  storage: boolean;
+  saved?: { names: string[]; updatedAt: string };
+}
+
+/** POST /repos/inspect also says whether a .env is saved for the repository. */
+export type SourceInfoWithEnv = SourceInfo & { env: RepoEnvView };
+
 /** GET /stats: metrics without the per-run list, plus the most recent runs for the chart. */
 export type StatsResponse = Omit<FactoryStats, "runs"> & {
   recent: Pick<RunRecord, "runId" | "startedAt" | "repo" | "model" | "status" | "inputTokens" | "outputTokens" | "durationMs">[];

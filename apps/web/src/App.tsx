@@ -56,7 +56,7 @@ import {
   useSidebar,
 } from "@coditas-ai/sunset-ui";
 import { ChartBarIcon, FactoryIcon, ListBulletsIcon, PlugsConnectedIcon, PlusIcon } from "@phosphor-icons/react";
-import { api, TOKEN, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
+import { api, TOKEN, type RepoEnvView, type RunListItem, type ServerInfo, type SourceInfo } from "./api.ts";
 import { ErrorAlert, StatusPill, timeAgo, useConfirm } from "./components.tsx";
 import { RunView } from "./RunView.tsx";
 import { Metrics } from "./Metrics.tsx";
@@ -324,6 +324,74 @@ function SandboxNotice({ info, remote, trusted, setTrusted }: { info: ServerInfo
   );
 }
 
+/**
+ * The repository's own .env (a clone never has one). Saved once per repository, encrypted; runs write it
+ * to the workspace for install/build/test scripts. Agents never see the values.
+ */
+function RepoEnvField({ repo, env, onChange }: { repo: string; env: RepoEnvView; onChange: (env: RepoEnvView) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [content, setContent] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const act = async (fn: () => Promise<RepoEnvView>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      onChange(await fn());
+      setEditing(false);
+      setContent("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!env.storage) {
+    return (
+      <Field>
+        <FieldLabel>Repository .env</FieldLabel>
+        <FieldDescription>
+          To give this repository its real .env, set <span className="mono">FACTORY_SECRET_KEY</span> in the factory&apos;s .env (it encrypts saved values). Until then a committed{" "}
+          <span className="mono">.env.example</span> is copied to .env.
+        </FieldDescription>
+      </Field>
+    );
+  }
+  const names = env.saved?.names ?? [];
+  return (
+    <Field>
+      <FieldLabel htmlFor="repo-env">Repository .env</FieldLabel>
+      {env.saved && !editing ? (
+        <div className="row">
+          <span className="grow">
+            <Badge variant="success">Saved</Badge> {names.length} variable{names.length === 1 ? "" : "s"}: <span className="mono">{names.slice(0, 6).join(", ")}{names.length > 6 ? ", …" : ""}</span>
+          </span>
+          <Button variant="secondary" size="small" disabled={busy} onClick={() => setEditing(true)}>Replace</Button>
+          <Button variant="secondary" size="small" loading={busy} onClick={() => void act(() => api.removeRepoEnv(repo))}>Remove</Button>
+        </div>
+      ) : editing ? (
+        <>
+          <Textarea id="repo-env" rows={6} value={content} onChange={(e) => setContent(e.target.value)} placeholder={"DATABASE_URL=postgres://…\nAPI_KEY=…"} spellCheck={false} autoComplete="off" />
+          <div className="row">
+            <Button size="small" loading={busy} disabled={!content.trim()} onClick={() => void act(() => api.saveRepoEnv(repo, content))}>Save .env</Button>
+            <Button variant="secondary" size="small" disabled={busy} onClick={() => { setEditing(false); setContent(""); setError(undefined); }}>Cancel</Button>
+          </div>
+        </>
+      ) : (
+        <div className="row">
+          <span className="grow muted">None saved.</span>
+          <Button variant="secondary" size="small" onClick={() => setEditing(true)}>Add .env</Button>
+        </div>
+      )}
+      {error ? <ErrorAlert>{error}</ErrorAlert> : null}
+      <FieldDescription>
+        Optional. Saved encrypted for this repository and written to the workspace as .env for its install, build and test scripts. Agents never read it and its
+        values are hidden from logs; it is never committed. Without one, a committed <span className="mono">.env.example</span> is copied.
+      </FieldDescription>
+    </Field>
+  );
+}
+
 const EXAMPLE_TASK =
   "Customers need to be able to cancel orders. Add POST /orders/:id/cancel: it cancels a placed order, returns 200 with the order (status 'cancelled'), puts the quantities back in stock and sends an 'order_cancelled' notification with { orderId }. An already cancelled order returns 409; an unknown order returns 404.";
 
@@ -451,6 +519,7 @@ function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
                   </Field>
                 )}
                 <SandboxNotice info={info} remote={remote} trusted={trusted} setTrusted={setTrusted} />
+                <RepoEnvField repo={project.source} env={project.env} onChange={(env) => setProject({ ...project, env })} />
                 <McpSummary />
                 <Field>
                   <FieldLabel htmlFor="task">What should change?</FieldLabel>

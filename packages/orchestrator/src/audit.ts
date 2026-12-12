@@ -20,6 +20,8 @@ export type AuditAction =
   | "run.unarchive"
   | "run.delete"
   | "credential.add"
+  | "repo_env.set"
+  | "repo_env.remove"
   | "credential.remove"
   | "credential.use";
 

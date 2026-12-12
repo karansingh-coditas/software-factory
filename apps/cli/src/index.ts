@@ -20,7 +20,7 @@ import { runRetrievalBenchmark, summarize } from "./retrieval.ts";
 import { EndpointError, PROBE_IDS, qualifyModel } from "./qualify.ts";
 import { renderEvent, renderResult } from "./render.ts";
 import { cmdApprove, cmdArchive, cmdCommits, cmdDelete, cmdPullRequest, cmdPush, cmdRuns } from "./commits-cli.ts";
-import { cmdAudit, cmdCredentials, cmdSandbox } from "./security-cli.ts";
+import { cmdAudit, cmdCredentials, cmdRepoEnv, cmdSandbox } from "./security-cli.ts";
 import { cmdLessons } from "./lessons-cli.ts";
 import { cmdMcp } from "./mcp-cli.ts";
 import { cmdStats } from "./stats-cli.ts";
@@ -77,6 +77,9 @@ const USAGE = `Usage:
     factory credentials [list]                           stored (encrypted) Git tokens
     factory credentials add <https-url-prefix> [--username <u>]   token read hidden from the prompt/stdin
     factory credentials remove <https-url-prefix>
+    factory env [list]                                   .env files saved per repository (encrypted)
+    factory env set <repo> [--file <path>]               save a repository's .env (else read from stdin); runs get it as .env
+    factory env show|remove <repo>                       variable names saved for a repository / forget them
     factory audit [<run-id>] [--limit <n>]               who started, approved, trusted and pushed what
 
   Setup
@@ -127,6 +130,7 @@ async function main(argv: string[]): Promise<number> {
       yes: { type: "boolean", short: "y" },
       trust: { type: "boolean" },
       username: { type: "string" },
+      file: { type: "string" },
       limit: { type: "string", default: "50" },
       since: { type: "string" },
       json: { type: "boolean" },
@@ -269,6 +273,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdPush(config.homeDir, positionals[1], values.confirm, config, values.pr ? { ...(values.draft ? { draft: true } : {}) } : undefined, values["to-base"] ? "base" : "branch");
     case "pr":
       return cmdPullRequest(config, positionals[1], { ...(values.draft ? { draft: true } : {}) });
+    case "env":
+      return cmdRepoEnv(config, positionals.slice(1), { ...(values.file ? { file: values.file } : {}) });
     case "credentials":
       return cmdCredentials(config, positionals.slice(1), { ...(values.username ? { username: values.username } : {}) });
     case "audit":

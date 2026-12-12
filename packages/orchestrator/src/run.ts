@@ -31,6 +31,7 @@ import { chooseSandbox, SandboxRefused, type SandboxChoice } from "./sandboxing.
 import { audit } from "./audit.ts";
 import { acquireProjectEnv, pruneProjectEnvs } from "./envs.ts";
 import { credentialFor } from "./credentials.ts";
+import { provideRepoEnv } from "./repoenv.ts";
 import { LessonStore } from "./lessons.ts";
 import { learnFromRun } from "./learn.ts";
 import { bootstrapEmptyRepo, type BootstrapOutcome } from "./bootstrap.ts";
@@ -56,6 +57,7 @@ export * from "./sandboxing.ts";
 export * from "./envs.ts";
 export * from "./audit.ts";
 export * from "./credentials.ts";
+export * from "./repoenv.ts";
 export * from "./source.ts";
 export * from "./lessons.ts";
 export * from "./learn.ts";
@@ -197,6 +199,7 @@ async function runPipeline(ctx: RunContext): Promise<RunResult> {
     if (cloneAuth) audit(opts.rt.config.homeDir, { action: "credential.use", runId, detail: { for: "clone", ...("ssh" in cloneAuth ? { method: "ssh-key" } : { username: cloneAuth.username }) } });
     await cloneRepo(opts.source, ws, cloneAuth, opts.signal);
     if (opts.baseBranch) await checkoutBranch(ws, opts.baseBranch);
+    provideRepoEnv({ ws, source: opts.source, config: opts.rt.config, rt: opts.rt, emit });
     const gitState = await inspectRepo(ws);
     // Work starts from (and is later compared against) the checked-out branch: the chosen one, or the default.
     const baseBranch = opts.baseBranch ?? gitState.defaultBranch;

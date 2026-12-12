@@ -20,6 +20,18 @@ export interface FactoryPiRuntime {
   mcp: McpRegistry;
 }
 
+/**
+ * Redact these values from now on (tool results, logs, events). Values shorter than 8 characters are
+ * skipped: redacting "true" or "5432" would mangle ordinary output without protecting anything.
+ */
+export function addKnownSecrets(rt: Pick<FactoryPiRuntime, "knownSecrets">, values: Iterable<string>): void {
+  const known = rt.knownSecrets as string[];
+  for (const v of values) {
+    const s = v.trim();
+    if (s.length >= 8 && !known.includes(s)) known.push(s);
+  }
+}
+
 export async function createFactoryPiRuntime(config: FactoryConfig): Promise<FactoryPiRuntime> {
   const paths = writePiAgentDir(config.homeDir, config.llm);
   const modelRuntime = await ModelRuntime.create({

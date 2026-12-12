@@ -73,7 +73,7 @@ export class McpRegistry {
     if (this.cache?.key !== key) {
       const r = this.store.resolveAll(this.rt.config.envVars ?? {});
       const known = this.rt.knownSecrets as string[];
-      for (const s of r.servers.flatMap((x) => x.secrets)) if (!known.includes(s)) known.push(s);
+      for (const s of r.servers.flatMap((x) => x.secrets)) if (!known.includes(s)) known.push(s); // any length: these are declared secrets
       this.cache = { key, ...r };
     }
     return { servers: this.cache.servers, errors: this.cache.errors };

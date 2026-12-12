@@ -72,6 +72,13 @@ npm run factory -- serve             # → http://127.0.0.1:4317
   - **SSH URL** (`git@github.com:org/repo.git`): `FACTORY_GIT_SSH_KEY`, a key without a passphrase. The factory uses only that key, never prompts, and checks host keys against `FACTORY_GIT_SSH_KNOWN_HOSTS` or, by default, its own known_hosts (trusted on first use).
 
   These settings apply to clone, the branch picker, push and pull requests. Secrets never enter remote URLs, `.git/config` or logs. A token stored with `factory credentials add` takes precedence for its URLs.
+- **The repository's own `.env`.** A clone never has the repository's `.env`, since `.env` files aren't committed.
+  - **Saving it:** on the *Start a run* page, under *Repository .env*, or with `factory env set <repo> --file path/to/.env`. You save it once per repository.
+  - **Storage:** encrypted with `FACTORY_SECRET_KEY`. The SSH and HTTPS URLs of a repository share one entry.
+  - **Use:** each run writes it to the workspace as `.env`, before installs, builds and tests.
+  - **Fallback:** without a saved `.env`, a committed `.env.example` (or `.env.sample` / `.env.template`) is copied instead. A committed `.env` is left as it is.
+  - **Safety:** the file is listed in `.git/info/exclude`, so it never enters a diff, commit or push. Agents can't read `.env` files at any depth; they see names in `.env.example` and the code. Values are hidden from logs and tool output.
+  - **Other commands:** `factory env list`, `factory env show <repo>` (names only), `factory env remove <repo>`.
 - **Local-only security** until Phase 6: the server listens on 127.0.0.1, rejects foreign `Host` headers (DNS rebinding), and every API call needs a per-process session token that is injected into the page.
 
 Developing the UI without an LLM: `npm run web:demo` starts the server with a scripted model and runs in every state; `tsx apps/server/dev/ui-journey.ts <demo-home> <out-dir>` drives the full journey in headless Chrome and screenshots each step. `npm run web:dev` serves the UI with hot reload against a running `factory serve`.

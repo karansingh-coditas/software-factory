@@ -34,6 +34,7 @@ import {
   createPullRequest,
   githubTokenFor,
   inspectSource,
+  audit,
   saveCommitPlan,
   taskWithAnswers,
   taskWithGuidance,
@@ -41,7 +42,8 @@ import {
   type RunResult,
 } from "@factory/orchestrator";
 import { detectContainerEngine } from "@factory/validation";
-import type { ServerInfo, StatsResponse } from "./api.ts";
+import { RepoEnvStore } from "@factory/config";
+import type { RepoEnvView, ServerInfo, StatsResponse } from "./api.ts";
 import { HttpError, RunManager } from "./manager.ts";
 import { listRunItems, runDetail, runDiff, runsDir, storedEvents } from "./views.ts";
 
@@ -136,6 +138,12 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
     const b = metaOf(id).baseBranch;
     return b ? { baseBranch: b } : {};
   };
+  const repoEnvStore = () => new RepoEnvStore(homeDir, manager.config.secretKey);
+  const repoEnvView = (source: string): RepoEnvView => {
+    if (!manager.config.secretKey) return { storage: false };
+    const info = repoEnvStore().info(source);
+    return { storage: true, ...(info ? { saved: { names: info.names, updatedAt: info.updatedAt } } : {}) };
+  };
   const resolveSource = (repo: string) => {
     const r = repo.trim();
     if (/^(https?:\/\/|git@|ssh:\/\/)/.test(r)) return r;
@@ -190,7 +198,22 @@ export async function startServer(opts: ServerOptions): Promise<FactoryServer> {
       case "POST /repos/inspect": {
         // Name and branches of a repository, before a run is started on it (no clone).
         const body = await readBody(req);
-        return send(res, 200, await inspectSource(manager.config, resolveSource(str(body.repo, "repo"))));
+        const source = resolveSource(str(body.repo, "repo"));
+        return send(res, 200, { ...(await inspectSource(manager.config, source)), env: repoEnvView(source) });
+      }
+      case "POST /repos/env": {
+        // Save (or replace) the repository's .env. Values are encrypted; only names come back.
+        const body = await readBody(req);
+        const source = resolveSource(str(body.repo, "repo"));
+        const saved = repoEnvStore().set(source, str(body.content, "content"));
+        audit(homeDir, { actor: WEB_ACTOR(), action: "repo_env.set", detail: { repo: saved.key, names: saved.names } });
+        return send(res, 200, repoEnvView(source));
+      }
+      case "POST /repos/env/remove": {
+        const body = await readBody(req);
+        const source = resolveSource(str(body.repo, "repo"));
+        if (repoEnvStore().remove(source)) audit(homeDir, { actor: WEB_ACTOR(), action: "repo_env.remove", detail: { repo: source } });
+        return send(res, 200, repoEnvView(source));
       }
       case "POST /runs": {
         const body = await readBody(req);

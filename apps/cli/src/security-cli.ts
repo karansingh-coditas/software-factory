@@ -1,6 +1,8 @@
-/** `factory credentials …`, `factory audit` and `factory sandbox` (P6). */
+/** `factory credentials …`, `factory env …`, `factory audit` and `factory sandbox` (P6). */
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { CredentialStore, type FactoryConfig } from "@factory/config";
+import { CredentialStore, RepoEnvStore, type FactoryConfig } from "@factory/config";
 import { audit, defaultActor, readAudit } from "@factory/orchestrator";
 import { detectContainerEngine } from "@factory/validation";
 
@@ -95,4 +97,50 @@ export async function cmdSandbox(config: FactoryConfig): Promise<number> {
   console.log(`git credentials:  ${config.secretKey ? "encrypted store enabled" : "FACTORY_SECRET_KEY not set (store disabled)"}`);
   console.log(`you are:          ${defaultActor()}`);
   return 0;
+}
+
+/** factory env [list | set <repo> [--file <path>] | show <repo> | remove <repo>]: a repository's own .env. */
+export async function cmdRepoEnv(config: FactoryConfig, args: string[], opts: { file?: string }): Promise<number> {
+  const [sub, repoArg] = args;
+  const store = new RepoEnvStore(config.homeDir, config.secretKey);
+  const repo = repoArg && existsSync(repoArg) ? resolve(repoArg) : repoArg;
+  switch (sub) {
+    case "set": {
+      if (!repo) throw new Error("usage: factory env set <repo-url-or-path> [--file <path to .env>]   (without --file the .env is read from stdin)");
+      let content: string;
+      if (opts.file) content = readFileSync(resolve(opts.file), "utf8");
+      else {
+        if (process.stdin.isTTY) console.log("Paste the .env, then press Ctrl+D (Ctrl+Z then Enter on Windows):");
+        const chunks: Buffer[] = [];
+        for await (const c of process.stdin) chunks.push(c as Buffer);
+        content = Buffer.concat(chunks).toString("utf8");
+      }
+      const saved = store.set(repo, content);
+      audit(config.homeDir, { action: "repo_env.set", detail: { repo: saved.key, names: saved.names } });
+      console.log(`🔐 Saved an encrypted .env for ${saved.key}: ${saved.names.join(", ")}. Runs on this repository get it as .env (agents never see the values).`);
+      return 0;
+    }
+    case "show": {
+      if (!repo) throw new Error("usage: factory env show <repo-url-or-path>");
+      const info = store.info(repo);
+      console.log(info ? `${info.key}   saved ${info.updatedAt.slice(0, 10)}\n  ${info.names.join("\n  ")}` : `No .env saved for ${repo}.`);
+      return info ? 0 : 3;
+    }
+    case "remove": {
+      if (!repo) throw new Error("usage: factory env remove <repo-url-or-path>");
+      const removed = store.remove(repo);
+      if (removed) audit(config.homeDir, { action: "repo_env.remove", detail: { repo } });
+      console.log(removed ? `Removed the saved .env for ${repo}.` : `No .env saved for ${repo}.`);
+      return removed ? 0 : 3;
+    }
+    case "list":
+    case undefined: {
+      const list = store.list();
+      if (!list.length) console.log("No saved .env files. Add one: factory env set <repo> --file path/to/.env");
+      for (const e of list) console.log(`  ${e.key}   ${e.names.length} variable(s)   saved ${e.updatedAt.slice(0, 10)}`);
+      return 0;
+    }
+    default:
+      throw new Error("usage: factory env [list | set <repo> [--file <path>] | show <repo> | remove <repo>]");
+  }
 }
